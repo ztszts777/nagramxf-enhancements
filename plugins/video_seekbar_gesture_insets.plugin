@@ -117,14 +117,22 @@ def field(owner, name):
 
 @lru_cache(maxsize=128)
 def declared_methods_by_name(owner):
-    methods = {}
-    for member in owner.getDeclaredMethods():
-        methods.setdefault(member.getName(), []).append(member)
-    return methods
+    declared = owner.getDeclaredMethods()
+    indices = {}
+    # Keep one reference to the Java array, rather than a JNI reference for every Method.
+    for index, member in enumerate(declared):
+        indices.setdefault(member.getName(), []).append(index)
+    return declared, indices
+
+
+def has_native_method(owner, name):
+    return name in declared_methods_by_name(owner)[1]
 
 
 def method(owner, name, arity):
-    result, = (m for m in declared_methods_by_name(owner).get(name, ()) if len(m.getParameterTypes()) == arity)
+    declared, indices = declared_methods_by_name(owner)
+    candidates = (declared[index] for index in indices.get(name, ()))
+    result, = (member for member in candidates if len(member.getParameterTypes()) == arity)
     result.setAccessible(True)
     return result
 
@@ -165,7 +173,7 @@ def thumbnail_default_state_setting(on_change):
 def thumbnail_position_setting(on_change, default=THUMBNAIL_POSITION_SIDE):
     from ui.settings import Selector
 
-    return Selector(key="thumbnail_portrait_position", text="竖屏缩略图位置", default=default,
+    return Selector(key="thumbnail_portrait_position", text="窄屏竖屏缩略图位置", default=default,
                     items=["右侧", "屏幕底部"], on_change=on_change)
 
 
@@ -182,10 +190,22 @@ def thumbnail_gaps(width):
                  for space in (THUMBNAIL_SPACING, THUMBNAIL_MESSAGE_GAP, THUMBNAIL_CHAT_GAP))
 
 
+@lru_cache(maxsize=1)
+def media_exists_field():
+    message = jclass("org.telegram.messenger.MessageObject").getClass()
+    return field(message, "mediaExists")
+
+
+def unavailable_deleted_media(message):
+    deleted = getattr(message, "isAyuDeleted", None)
+    return (deleted is not None and deleted() and not message.attachPathExists
+            and not media_exists_field().getBoolean(message))
+
+
 def thumbnail_entries(messages, tile, message_gap, chat_gap, padding, scope=None):
     entries, peer, block, offset = [], None, None, padding
     for message in messages:
-        if message is None or not (message.isPhoto() or message.isVideo()):
+        if message is None or not (message.isPhoto() or message.isVideo()) or unavailable_deleted_media(message):
             continue
         key = message.currentAccount, message.getDialogId()
         if scope is not None and (key[0] != scope[0] or key[1] not in scope[1]):
@@ -292,14 +312,39 @@ def selected_hold_speed(preset, custom):
     return DEFAULT_HOLD_SPEED
 
 
-def popup_offsets(left, top, right, anchor_x, anchor_y, anchor_width, anchor_height,
-                  content_width, content_height, gap, edge):
-    max_left = max(left + edge, right - edge - content_width)
-    desired_left = anchor_x + (anchor_width - content_width) // 2
-    popup_left = min(max_left, max(left + edge, desired_left))
-    popup_height = min(content_height, max(1, anchor_y - gap - top - edge))
-    y_offset = -anchor_height - gap - popup_height
-    return popup_left - anchor_x, y_offset, popup_height
+def show_anchored_media_popup(popup, layout, anchor, offsets, showing=True):
+    x, y, width, height = offsets
+    anchor_width, anchor_height = anchor.getWidth(), anchor.getHeight()
+    if anchor.getLayoutDirection() == 1:
+        x += width - anchor_width
+    if popup.isShowing():
+        popup.update(anchor, x, y, width, height)
+        return True
+    if not showing:
+        return False
+
+    from_bottom = 2 * y + height + anchor_height < 0
+    layout.setShownFromBottom(from_bottom)
+    layout.scrollToTop()
+    wrapper = None
+    try:
+        # Native dismiss looks for the popup layout among the root's children.
+        if from_bottom and popup.getContentView() == layout:
+            wrapper = jclass("android.widget.FrameLayout")(anchor.getContext())
+            wrapper.addView(layout, jclass("android.widget.FrameLayout$LayoutParams")(-1, -1))
+            popup.setContentView(wrapper)
+        popup.setWidth(width)
+        popup.setHeight(height)
+        popup.showAsDropDown(anchor, x, y)
+        return popup.isShowing()
+    finally:
+        if not popup.isShowing():
+            if wrapper is not None:
+                wrapper.removeView(layout)
+                popup.setContentView(layout)
+            layout.setShownFromBottom(False)
+            popup.setWidth(-2)
+            popup.setHeight(-2)
 
 
 def side_popup_offsets(left, top, right, bottom, anchor_x, anchor_y, anchor_height,
@@ -313,6 +358,24 @@ def side_popup_offsets(left, top, right, bottom, anchor_x, anchor_y, anchor_heig
     popup_left = max(left, min(right - width, anchor_x - gap - width))
     popup_top = max(top, min(bottom - height, anchor_y + (anchor_height - height) // 2) - lift)
     return popup_left - anchor_x, popup_top - anchor_bottom, width, height
+
+
+def vertical_media_popup(left, top, right, bottom, anchor_x, anchor_y, anchor_width,
+                         anchor_height, width, height, gap, edge, overflow, *, constrain=False):
+    anchor_bottom = anchor_y + anchor_height
+    above = anchor_y - gap - top - edge
+    below = bottom - edge - gap - anchor_bottom
+    preferred = below if overflow else above
+    alternate = above if overflow else below
+    available = max(preferred, alternate)
+    if available <= 0 or (height > available and not constrain):
+        return None
+    height = min(height, available)
+    open_above = (preferred >= height) != overflow
+    popup_top = anchor_y - gap - height if open_above else anchor_bottom + gap
+    x = anchor_x + anchor_width - width if overflow else anchor_x + (anchor_width - width) // 2
+    x = min(max(left + edge, x), max(left + edge, right - edge - width))
+    return x - anchor_x, popup_top - anchor_bottom, width, height
 
 
 def fullscreen_swipe(dx, dy, fullscreen, threshold):
@@ -531,6 +594,8 @@ class TopMediaCaption:
         self.title_sizes, self.subtitle_size = title_sizes, subtitle_size
         self.header_content = subtitle.getParent()
         self.header_padding = self.header_content.getPaddingLeft()
+        self.subtitle_clamped = False
+        self.text_scale = None
         self.chat_key = self.chat_name = None
         params = scroll.getLayoutParams() if scroll is not None else None
         self.original_frame = ((params.gravity, params.leftMargin, params.topMargin, params.rightMargin)
@@ -556,8 +621,21 @@ class StatusBarSlide:
         self.progress = None
 
 
-def landscape_gutter(dp, width):
-    return min(dp(28), max(dp(12), width // 20))
+def wide_media_layout(dp, width, height):
+    return height > 0 and (width > height or width >= dp(600))
+
+
+def media_layout_scale(dp, width, height):
+    room = max(0.0, min(1.0, (min(width, height) - dp(600)) / dp(300)))
+    return 1.0 + 0.18 * room
+
+
+def compact_tools_bottom_gap(dp, scale):
+    return dp(COMPACT_VISIBLE_GAP * (2 * scale - 1.0))
+
+
+def landscape_gutter(dp, width, scale=1.0):
+    return round(scale * min(dp(28), max(dp(12), width // 20)))
 
 
 def portrait_toolbar_width(dp, width):
@@ -565,10 +643,10 @@ def portrait_toolbar_width(dp, width):
     return max(1, min(dp(156), width - 2 * margin))
 
 
-def landscape_toolbar_gutters(dp, width, left_safe, right_safe, left_consumed, right_consumed):
-    gutter = landscape_gutter(dp, width)
-    return (max(gutter, left_safe + dp(6) - left_consumed),
-            max(gutter, right_safe + dp(6) - right_consumed))
+def landscape_toolbar_gutters(dp, width, left_safe, right_safe, left_consumed, right_consumed, scale=1.0):
+    gutter = landscape_gutter(dp, width, scale)
+    return (max(gutter, left_safe + dp(6 * scale) - left_consumed),
+            max(gutter, right_safe + dp(6 * scale) - right_consumed))
 
 
 class ThumbnailRail:
@@ -581,8 +659,10 @@ class ThumbnailRail:
         self.dirty = True
         self.source = None
         self.entries, self.offsets = [], []
+        self.item_offsets = {}
+        self.selected_offset = 0
         self.extent = 0
-        self.landscape = False
+        self.landscape = self.wide_layout = False
         self.bottom_docked = False
         self.span = 0
         self.safe_top = 0
@@ -597,11 +677,14 @@ class ThumbnailRail:
         self.priority_window = range(0)
         self.loaded_window = None
         self.flinging = False
+        self.fling_offset = 0
+        self.prefetch_check = None
         self.collapsed = False
         self.collapse_key = None
         self.slide = 0.0
         self.drag_width = self.drag_height = None
         self.slide_motion = self.handle_touch = self.handle = self.handle_icon = None
+        self.handle_geometry = None
         self.warm_pending = None
         self.parked_cells = False
         self.cells = {}
@@ -653,11 +736,10 @@ class LibraryVideoPreview:
         self.fragment, self.listing = fragment, listing
         self.dialog, self.message_id, self.position = dialog, message_id, position
         self.source = source
-        self.frame = self.aspect = self.player = self.cell = self.host = None
+        self.frame = self.aspect = self.player = self.cell = None
         self.geometry = None
         self.corner_radii = self.outline_mask = None
         self.first_frame = False
-        self.scrolling = False
         self.deadline = monotonic() + 2
 
 
@@ -676,9 +758,9 @@ class LibraryReturn:
 
 
 class LibrarySelection:
-    def __init__(self, host, marker):
-        self.host, self.marker = host, marker
-        self.geometry = None
+    def __init__(self, listing, marker):
+        self.listing, self.marker = listing, marker
+        self.cell = self.geometry = None
 
 
 class ChatReturnReflow:
@@ -727,7 +809,7 @@ class MediaCapsule:
 
     def make_gear_capsule(self, context, title, positions, labels, initial, format_value, apply, *,
                           tick=None, quantize=None, divider=False, value_labels=None, palette=None, steps=None,
-                          discrete=False):
+                          discrete=False, centered_fill=False):
         foreground, label_color, accent, track_color, thumb_color = palette or (
             WHITE, SLIDER_LABEL, SLIDER_ACTIVE, 0x42FFFFFF, WHITE)
         row = self.linear_layout(context)
@@ -752,12 +834,7 @@ class MediaCapsule:
                 header.addView(value, params)
             row.addView(header, self.linear_params(-1, -2))
         if divider:
-            line = self.view_type(context)
-            line.setBackgroundColor(MENU_DIVIDER_COLOR)
-            line.setImportantForAccessibility(2)
-            params = self.linear_params(-1, self.dp(8))
-            params.topMargin = self.dp(8)
-            row.addView(line, params)
+            self.add_gear_divider(row, context)
         if apply is None:
             if value is not None:
                 value.setText(labels[0])
@@ -831,6 +908,17 @@ class MediaCapsule:
             span = max(0, width_px - 2 * edge)
             filled = round(progress * span)
             pill_width = filled + 2 * cap
+            if centered_fill:
+                track_width = span + 2 * cap
+                middle = round(span / 2) + cap
+                if progress < 0.5:
+                    offset, pill_width = 0, middle + cap
+                elif progress > 0.5:
+                    offset = middle - cap
+                    pill_width = track_width - offset
+                else:
+                    offset, pill_width = middle - track_height / 2, track_height
+                fill.setTranslationX(jfloat(offset))
             fill.getLayoutParams().width = pill_width
             fill.setRight(edge - cap + pill_width)
             thumb.setTranslationX(jfloat(edge + filled - thumb_size / 2))
@@ -904,6 +992,14 @@ class MediaCapsule:
         for i, (_, cell, _) in enumerate(nodes):
             cell.setOnClickListener(OnClickListener(lambda _, point=i: update(True, positions[point], point)))
         return row
+
+    def add_gear_divider(self, row, context):
+        line = self.view_type(context)
+        line.setBackgroundColor(MENU_DIVIDER_COLOR)
+        line.setImportantForAccessibility(2)
+        params = self.linear_params(-1, self.dp(8))
+        params.topMargin = self.dp(8)
+        row.addView(line, params)
 
     def slider_tick(self, major=False):
         if self.sdk >= 34:
@@ -1017,6 +1113,16 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.thumbnail_seed = None
         self.searching_album = field(viewer, "needSearchImageInArr")
         self.thumbnail_viewer_guid = field(viewer, "classGuid")
+        self.thumbnail_page_loading = field(viewer, "loadingMoreImages")
+        self.thumbnail_from_library = field(viewer, "opennedFromMedia")
+        self.thumbnail_filtered = field(viewer, "currentFiltered")
+        self.thumbnail_start = field(viewer, "startOffset")
+        self.thumbnail_counts = tuple(field(viewer, name) for name in ("totalImagesCount", "totalImagesCountMerge"))
+        self.thumbnail_ends = field(viewer, "endReached")
+        self.thumbnail_media_kind = field(viewer, "sharedMediaType")
+        self.thumbnail_media_tag = field(viewer, "currentFilterTag")
+        self.thumbnail_account = field(viewer, "currentAccount")
+        self.thumbnail_media_controller = jclass("org.telegram.messenger.MediaDataController")
         self.video_file_names = field(viewer, "currentFileNames")
         self.media_loaded_event = jclass("org.telegram.messenger.NotificationCenter").mediaDidLoad
         self.inherited_caption = None
@@ -1179,7 +1285,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.library_cell_type = jclass("org.telegram.ui.Cells.SharedPhotoVideoCell2")
         self.library_cell_image = field(self.library_cell_type.getClass(), "imageReceiver")
         self.library_texture = jclass("android.view.TextureView")
-        self.library_aspect = jclass("com.google.android.exoplayer2.ui.AspectRatioFrameLayout")
+        self.library_aspect = jclass(str(self.aspect_frame.getType().getName()))
         self.library_array = jclass("java.util.ArrayList")
         self.library_delegate = self.make_library_preview_delegate()
         self.library_jump = method(library, "jumpToDate", 4)
@@ -1198,6 +1304,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.header_back = field(viewer, "actionBarBackButton")
         self.menu_item_type = menu_type
         self.popup_item_type = jclass("org.telegram.ui.ActionBar.ActionBarMenuSubItem").getClass()
+        self.popup_check_type = jclass("org.telegram.ui.Cells.TextCheckCell").getClass()
+        self.popup_check_text = field(self.popup_check_type, "textView")
         self.video_time = field(viewer, "videoPlayerTime")
         self.video_seek = field(viewer, "videoPlayerSeekbar")
         self.video_seek_view = field(viewer, "videoPlayerSeekbarView")
@@ -1262,7 +1370,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.seek_visual_text.setColor(jint(WHITE))
         self.seek_visual_text.setTextAlign(jclass("android.graphics.Paint$Align").CENTER)
         self.seek_visual_text.setTypeface(jclass("android.graphics.Typeface").DEFAULT_BOLD)
-        self.playback_parameters = jclass("com.google.android.exoplayer2.PlaybackParameters")
+        engine_type = str(field(player_type, "player").getType().getName())
+        package = "androidx.media3.common" if engine_type.startswith("androidx.media3.") else "com.google.android.exoplayer2"
+        self.playback_parameters = jclass(package + ".PlaybackParameters")
         self.rectf = jclass("android.graphics.RectF")
         self.seek_visual_rect = self.rectf()
         self.boolean = jclass("java.lang.Boolean")
@@ -1311,6 +1421,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.drawable = jclass("org.telegram.messenger.R$drawable")
         self.margins = []
         self.rows = []
+        self.hidden_library_menu = None
         self.fullscreen_controls = []
         self.compact_controls = []
         self.shadows = []
@@ -1393,6 +1504,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             self.status_animation_listener = self.make_status_animation_listener()
             self.status_end_listener = self.make_status_end_listener()
 
+        pip_method = ("pipHidePrimaryWindowView" if has_native_method(viewer, "pipHidePrimaryWindowView")
+                      else "switchToPip")
         self.hooks = [
             self.hook_method(method(container, "onMeasure", 2), before=self.before_container_measure,
                              after=self.finish_container_measure),
@@ -1429,7 +1542,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                              after=self.after_viewer_closed),
             self.hook_method(method(viewer, "onHideView", 0),
                              before=lambda param: self.leave_viewer(param.thisObject)),
-            self.hook_method(method(viewer, "pipHidePrimaryWindowView", 1),
+            self.hook_method(method(viewer, pip_method, 1),
                              before=lambda param: self.leave_adjustments(param.thisObject)),
             self.hook_method(method(viewer, "preparePlayer", 7),
                              after=self.after_prepare_video),
@@ -1494,6 +1607,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             self.hook_method(method(menu_type, "toggleSubMenu", 3), priority=-100,
                              before=self.hide_timer_in_menu),
             self.hook_method(method(menu_type, "updateOrShowPopup", 2), before=self.place_popup),
+            self.hook_method(method(menu_type, "onDismiss", 0), after=self.restore_library_menu),
             self.hook_method(method(viewer, "updateQualityItems", 0), after=self.after_gear_quality_update),
             self.hook_method(method(viewer, "checkFullscreenButton", 0),
                              after=lambda param: self.hide_floating_fullscreen(param.thisObject)),
@@ -1558,7 +1672,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         return (needed_lift(bottom, side, native_clearance, self.padding, self.fallback),
                 max(0, visible_nav - native_clearance))
 
-    def scrubber_margins(self, viewer, control, compact=False, width=0):
+    def scrubber_margins(self, viewer, control, compact=False, width=0, scale=1.0):
         insets = control.getRootWindowInsets()
         if insets is None:
             activity = viewer.getParentActivity()
@@ -1583,7 +1697,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if window is not None:
                 left_consumed += window.getPaddingLeft()
                 right_consumed += window.getPaddingRight()
-            return landscape_toolbar_gutters(self.dp, width + reserved, left, right, left_consumed, right_consumed)
+            return landscape_toolbar_gutters(self.dp, width + reserved, left, right, left_consumed, right_consumed, scale)
         return max(self.dp(14), left + self.padding), max(self.dp(14), right + self.padding)
 
     def lookup_row(self, background):
@@ -1633,11 +1747,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         button.setOnClickListener(OnClickListener(
             lambda view: self.on_button(viewer_ref, action, view)))
         return button
-
-    def shrink_icon(self, view, padding):
-        pad = self.dp(padding)
-        view.setPadding(pad, pad, pad, pad)
-        view.setScaleType(self.fit_center)
 
     def pad_video_control_icon(self, image, width, height, size):
         inset_x = max(0, (width - self.dp(size)) // 2)
@@ -1736,17 +1845,27 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if button is None:
             return
         matches = self.fullscreen_target(viewer) is None
-        button.setImageResource(self.drawable.msg_minvideo if matches else self.drawable.msg_maxvideo)
-        button.setContentDescription("在聊天中查看" if matches else "按视频方向全屏")
-        button.setEnabled(not matches or self.can_show_in_chat(viewer))
+        label = "在聊天中查看" if matches else "按视频方向全屏"
+        if str(button.getContentDescription()) != label:
+            button.setImageResource(self.drawable.msg_minvideo if matches else self.drawable.msg_maxvideo)
+            button.setContentDescription(label)
+        enabled = not matches or self.can_show_in_chat(viewer)
+        if button.isEnabled() != enabled:
+            button.setEnabled(enabled)
         if progress is not None:
-            button.setAlpha(progress)
-            play = self.playback_control(viewer)
-            if play is not None:
-                play.setAlpha(progress)
-            compact = self.compact_control(viewer)
-            if compact is not None:
-                compact.setAlpha(progress)
+            self.fade_video_controls(viewer, progress)
+
+    def fade_video_controls(self, viewer, progress):
+        button = self.fullscreen_control(viewer)
+        if button is None:
+            return
+        button.setAlpha(progress)
+        play = self.playback_control(viewer)
+        if play is not None:
+            play.setAlpha(progress)
+        compact = self.compact_control(viewer)
+        if compact is not None:
+            compact.setAlpha(progress)
 
     def reserve_fullscreen_slot(self, param):
         control = param.thisObject
@@ -1762,19 +1881,23 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             compact = self.compact_control(viewer)
             use_compact = compact is not None and compact.getVisibility() == 0
             width = self.measure_spec.getSize(int(param.args[0]))
-            left, right = self.scrubber_margins(viewer, control, use_compact, width)
+            parent = control.getParent() if use_compact else None
+            scale = (media_layout_scale(self.dp, parent.getMeasuredWidth(), parent.getMeasuredHeight())
+                     if parent is not None else 1.0)
+            left, right = self.scrubber_margins(viewer, control, use_compact, width, scale)
             seek_params = seek_view.getLayoutParams()
             seek_params.height = self.dp(SCRUBBER_HEIGHT)
             seek_params.leftMargin, seek_params.rightMargin = left, right
             button_params, play_params = button.getLayoutParams(), play.getLayoutParams()
             row_height = COMPACT_TOOLS_ROW_HEIGHT if use_compact else PORTRAIT_PLAYBACK_ROW_HEIGHT
-            button_params.height = play_params.height = self.dp(row_height)
+            button_params.height = play_params.height = self.dp(row_height * scale)
             if use_compact:
-                size, left_gutter, right_gutter = self.layout_compact_controls(viewer, compact, width, left, right)
+                size, left_gutter, right_gutter = self.layout_compact_controls(viewer, compact, width, left, right, scale)
                 button_params.width, button_params.rightMargin = size, right_gutter
-                gap = self.dp(COMPACT_VISIBLE_GAP)
+                gap = compact_tools_bottom_gap(self.dp, scale)
                 button_params.bottomMargin = gap
-                compact.getLayoutParams().bottomMargin = gap
+                compact_params = compact.getLayoutParams()
+                compact_params.height, compact_params.bottomMargin = button_params.height, gap
                 play_params.width = size
                 play_params.leftMargin = left_gutter
                 play_params.bottomMargin = gap + (button_params.height - play_params.height) // 2
@@ -1786,8 +1909,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 time_start = left + play_params.width + self.dp(4)
                 time_width = max(1, width - right - button_params.width - time_start - self.dp(8))
                 self.move_time_under_scrubber(viewer, time_start, time_width)
-            self.pad_video_control_icon(button, button_params.width, button_params.height, VIDEO_FULLSCREEN_ICON_SIZE)
-            self.pad_video_control_icon(play, play_params.width, play_params.height, VIDEO_PLAY_ICON_SIZE)
+            self.pad_video_control_icon(button, button_params.width, button_params.height, VIDEO_FULLSCREEN_ICON_SIZE * scale)
+            self.pad_video_control_icon(play, play_params.width, play_params.height, VIDEO_PLAY_ICON_SIZE * scale)
         elif button is not None:
             button.setVisibility(8)
             self.playback_control(viewer).setVisibility(8)
@@ -1799,27 +1922,35 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             params = view.getLayoutParams()
             params.height, params.leftMargin, params.rightMargin = -1, 0, 0
 
-    def layout_compact_controls(self, viewer, compact, width, left, right):
+    def layout_compact_controls(self, viewer, compact, width, left, right, scale=1.0):
         time = self.video_time.get(viewer)
         time_width = 0
         if time is not None:
-            time.setTextSize(12)
-            time_width = int(time.getPaint().measureText(str(time.getText() or "00:00 / 00:00"))) + self.dp(4)
+            time.setTextSize(round(12 * scale))
+            time_width = int(time.getPaint().measureText(str(time.getText() or "00:00 / 00:00"))) + self.dp(4 * scale)
         slots = compact.getChildCount() + 2  # Include the play and fullscreen buttons.
         available = max(0, width - left - right - self.dp(6))
         time_width = min(time_width, available // 3)
-        size = max(1, min(self.dp(VIDEO_TOOL_SIZE), (available - time_width) // slots))
+        size = max(1, min(self.dp(VIDEO_TOOL_SIZE * scale), (available - time_width) // slots))
         edge = self.dp(SCRUBBER_TRACK_INSET) - size // 2
         left, right = max(0, left + edge), max(0, right + edge)
         start = left + size + self.dp(2)
-        self.move_time_under_scrubber(viewer, start, time_width, compact=True)
+        self.move_time_under_scrubber(viewer, start, time_width, compact=True, scale=scale)
         for index in range(compact.getChildCount()):
             x = right + (compact.getChildCount() - index) * size
-            params = compact.getChildAt(index).getLayoutParams()
+            button = compact.getChildAt(index)
+            params = button.getLayoutParams()
             params.gravity, params.rightMargin, params.width = 85, x, size
+            if index == 0:
+                clock = button.getChildAt(0).getLayoutParams()
+                clock.width = clock.height = self.dp(VIDEO_TIMER_ICON_SIZE * scale)
+            else:
+                is_media = index == compact.getChildCount() - 1
+                icon_size = VIDEO_MEDIA_ICON_SIZE if is_media and scale == 1.0 else VIDEO_ICON_SIZE
+                self.pad_video_control_icon(button, size, self.dp(COMPACT_TOOLS_ROW_HEIGHT * scale), icon_size * scale)
         return size, left, right
 
-    def move_time_under_scrubber(self, viewer, left, width, compact=False):
+    def move_time_under_scrubber(self, viewer, left, width, compact=False, scale=1.0):
         time = self.video_time.get(viewer)
         if time is None:
             return
@@ -1837,7 +1968,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         params.topMargin = 0
         params.rightMargin = 0
         if compact:
-            params.bottomMargin = self.dp(14 + COMPACT_VISIBLE_GAP + (COMPACT_TOOLS_ROW_HEIGHT - VIDEO_TOOL_SIZE) // 2)
+            baseline = 14 + (COMPACT_TOOLS_ROW_HEIGHT - VIDEO_TOOL_SIZE) // 2
+            params.bottomMargin = self.dp(baseline * scale) + compact_tools_bottom_gap(self.dp, scale)
         else:
             metrics = time.getPaint().getFontMetrics()
             text_height = round(metrics.descent - metrics.ascent) + time.getPaddingTop() + time.getPaddingBottom()
@@ -2040,11 +2172,20 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         speed = self.speed_slider.get(viewer)
         speed_gap = self.speed_gap.get(viewer)
         self.replace_popup_row(self.speed_presets.get(viewer), True)
-        self.replace_popup_row(speed_gap, False)
-        self.replace_popup_row(speed, False)
-        if speed is not None and speed.getVisibility() == 0:
+        if speed is None or speed.getVisibility() != 0:
+            self.replace_popup_row(speed, False)
+            self.replace_popup_row(speed_gap, False)
+        else:
             try:
-                self.replace_popup_row(speed, True, replacement=self.make_gear_speed_slider(speed))
+                stops = tuple(float(stop) for stop in self.native_speed_stops.get(speed) or ())
+                signature = str((float(speed.getValue()), stops, "速度"))
+                capsule = next((row.get() for original, _, row, *_ in self.popup_rows
+                                if original.get() == speed and row is not None), None)
+                if capsule is None or str(capsule.getTag()) != signature:
+                    self.replace_popup_row(speed, False)
+                    capsule = self.make_gear_speed_slider(speed)
+                    capsule.setTag(signature)
+                    self.replace_popup_row(speed, True, replacement=capsule)
                 if speed.getParent() is None:
                     self.replace_popup_row(speed_gap, True)
             except Exception as error:
@@ -2135,19 +2276,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 self.log(f"Video quality refresh failed: {type(error).__name__}: {error}")
 
     def make_gear_quality_slider(self, context, labels, selected, select):
+        labels = ["原画" if label.startswith("原画 ") else label for label in labels]
         positions = [i / (len(labels) - 1) for i in range(len(labels))] if len(labels) > 1 else [0.5]
 
         def apply(final, _, point):
             if final and point != selected:
                 select(point)
 
-        if select is None and labels[selected].endswith("p"):
-            labels = [labels[selected].split()[-1]]
-        selectable = [int(label[:-1]) for label in labels if label.endswith("p") and label[:-1].isdigit()]
-        repeated = f"原画 {max(selectable)}p" if selectable else None
-        captions = ["原画" if label == repeated else label for label in labels]
-        return self.make_gear_capsule(context, "画质", positions, captions, positions[selected], None,
-                                      apply if select is not None else None, divider=True, value_labels=labels)
+        return self.make_gear_capsule(context, "画质", positions, labels, positions[selected], None,
+                                      apply if select is not None else None, divider=True)
 
     def place_popup(self, param):
         menu = param.thisObject
@@ -2185,11 +2322,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         showing, updating = map(bool, param.args)
         if not showing and (not updating or not popup.isShowing()):
             return
+        if overflow and showing:
+            self.hide_library_menu_duplicate(viewer, menu)
         visible = self.rect()
         anchor.getWindowVisibleDisplayFrame(visible)
         position = self.positions([0, 0])
         anchor.getLocationOnScreen(position)
         landscape_menu = landscape is not None and (container == landscape[1] or (gear and menu == self.video_menu.get(landscape[0])))
+        bounds = (visible.left, visible.top, visible.right, visible.bottom)
         if overflow or landscape_menu:
             container = landscape[1] if landscape_menu else container
             origin = self.positions([0, 0])
@@ -2203,49 +2343,37 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                       min(visible.right, origin[0] + container.getWidth() - container.getPaddingRight()
                           - self.thumbnail_right_reservation(viewer)),
                       min(visible.bottom, origin[1] + container.getHeight() - container.getPaddingBottom()))
-            gap, edge, vertical_edge = self.dp(6), self.dp(8), self.dp(2)
-            available_width = bounds[2] - bounds[0]
-            space_left = position[0] - gap - bounds[0] - edge
-            if space_left >= self.dp(128):
-                available_width = min(available_width, space_left + 2 * edge)
-            width = self.measure_popup_content(menu, content, available_width,
-                                               bounds[3] - bounds[1] - 2 * vertical_edge, edge)
-            offsets = side_popup_offsets(
-                *bounds, position[0], position[1], anchor.getHeight(), width, content.getMeasuredHeight(),
-                gap, edge, vertical_edge, self.dp(12))
-            if offsets is not None:
-                x, y, width, height = offsets
-                if popup.isShowing():
-                    popup.update(anchor, x, y, width, height)
-                elif showing:
-                    menu.getPopupLayout().scrollToTop()
-                    popup.setWidth(width)
-                    popup.setHeight(height)
-                    popup.showAsDropDown(anchor, x, y, 3)
-                param.setResult(None)
-                return
-        if not gear:
+        x, y = position
+        anchor_width, anchor_height = anchor.getWidth(), anchor.getHeight()
+        gap, edge, vertical_edge = self.dp(6), self.dp(8), self.dp(2)
+        available_width = bounds[2] - bounds[0]
+        available_height = bounds[3] - bounds[1] - 2 * vertical_edge
+        if available_width <= 2 * edge or available_height <= 0:
             return
-        width = self.measure_popup_content(menu, content, visible.right - visible.left,
-                                           visible.bottom - visible.top, self.dp(12))
-        x, y, height = popup_offsets(
-            visible.left, visible.top, visible.right, position[0], position[1],
-            anchor.getWidth(), anchor.getHeight(), width,
-            content.getMeasuredHeight(), self.dp(8), self.dp(12))
-        if popup.isShowing():
-            popup.update(anchor, x, y, width, height)
-        elif showing:
-            menu.getPopupLayout().scrollToTop()
-            popup.setWidth(width)
-            popup.setHeight(height)
-            popup.showAsDropDown(anchor, x, y, 3)
-        param.setResult(None)
+        width = self.measure_popup_content(menu, content, available_width, available_height, edge)
+        height = content.getMeasuredHeight()
+        offsets = vertical_media_popup(*bounds, x, y, anchor_width, anchor_height, width, height,
+                                       gap, edge, overflow)
+        if offsets is None:
+            space_left = x - gap - bounds[0] - edge
+            if space_left >= min(width, self.dp(128)):
+                if space_left < width:
+                    width = self.measure_popup_content(menu, content, space_left + 2 * edge, available_height, edge)
+                    height = content.getMeasuredHeight()
+                offsets = side_popup_offsets(*bounds, x, y, anchor_height, width, height,
+                                             gap, edge, vertical_edge, self.dp(12))
+            else:
+                offsets = vertical_media_popup(*bounds, x, y, anchor_width, anchor_height, width, height,
+                                               gap, edge, overflow, constrain=True)
+        if offsets is not None and show_anchored_media_popup(popup, menu.getPopupLayout(), anchor, offsets, showing):
+            param.setResult(None)
 
     def style_popup_color(self, layout):
         self.popup_colors = [(ref, color) for ref, color in self.popup_colors if ref.get() is not None]
         if not any(ref.get() == layout for ref, color in self.popup_colors):
             self.popup_colors.append((self.weak_reference(layout), layout.getBackgroundColor()))
-        layout.setBackgroundColor(MEDIA_POPUP_COLOR)
+        if layout.getBackgroundColor() != MEDIA_POPUP_COLOR:
+            layout.setBackgroundColor(MEDIA_POPUP_COLOR)
 
     def measure_popup_content(self, menu, content, available_width, available_height, edge):
         layout = menu.getPopupLayout()
@@ -2255,8 +2383,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             row = layout.getItemAt(index)
             if row.getVisibility() != 0:
                 continue
-            if self.popup_item_type.isInstance(row):
-                text = row.getTextView()
+            is_check = self.popup_check_type.isInstance(row)
+            if is_check or self.popup_item_type.isInstance(row):
+                text = self.popup_check_text.get(row) if is_check else row.getTextView()
                 params = text.getLayoutParams()
                 label_width = self.text_layout.getDesiredWidth(text.getText(), text.getPaint())
                 row_width = (int(label_width + 0.999) + text.getCompoundPaddingLeft()
@@ -2344,7 +2473,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if action == "timer":
             item = self.timer_action(viewer)
             if item is not None and item.isEnabled():
-                item.performClick()
+                open_timer = getattr(self, "open_timer_from_toolbar", None)
+                if button is None or open_timer is None or not open_timer(button, viewer_ref):
+                    item.performClick()
 
     def has_player(self, viewer):
         web = self.web_player.get(viewer)
@@ -2354,12 +2485,39 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         menu = self.gallery_menu.get(viewer)
         return menu is not None and self.header_menu.get(viewer) is not None and menu.isSubItemVisible(SHOW_IN_CHAT_MENU_ID)
 
+    def hide_library_menu_duplicate(self, viewer, menu):
+        if (not self.option("video_toolbar") or not self.video_surface(viewer)
+                or not menu.isSubItemVisible(SHOW_ALL_MEDIA_MENU_ID)):
+            return
+        for row in (self.compact_control(viewer), self.lookup_row(self.background.get(viewer))):
+            if row is not None and row.isShown() and row.getChildAt(row.getChildCount() - 1).isEnabled():
+                self.restore_library_menu()
+                self.hidden_library_menu = (self.weak_reference(menu), self.weak_reference(viewer),
+                                            self.current_media_key(viewer))
+                menu.hideSubItem(SHOW_ALL_MEDIA_MENU_ID)
+                return
+
+    def restore_library_menu(self, param=None):
+        entry = getattr(self, "hidden_library_menu", None)
+        if entry is None:
+            return
+        menu, viewer = entry[0].get(), entry[1].get()
+        if param is not None and param.thisObject != menu:
+            return
+        self.hidden_library_menu = None
+        if menu is not None and viewer is not None and self.current_media_key(viewer) == entry[2]:
+            menu.showSubItem(SHOW_ALL_MEDIA_MENU_ID)
+
     def can_show_media_library(self, viewer):
         message = viewer.getCurrentMessageObject()
         menu = self.gallery_menu.get(viewer)
-        return (message is not None and message.getDialogId() != 0 and message.getId() != 0
-                and menu is not None and (menu.isSubItemVisible(SHOW_ALL_MEDIA_MENU_ID)
-                                          or menu.isSubItemVisible(SHOW_IN_CHAT_MENU_ID)))
+        if message is None or message.getDialogId() == 0 or message.getId() == 0 or menu is None:
+            return False
+        if menu.isSubItemVisible(SHOW_ALL_MEDIA_MENU_ID) or menu.isSubItemVisible(SHOW_IN_CHAT_MENU_ID):
+            return True
+        hidden = getattr(self, "hidden_library_menu", None)
+        return (hidden is not None and hidden[0].get() == menu and hidden[1].get() == viewer
+                and hidden[2] == self.current_media_key(viewer))
 
     def open_media_library(self, viewer):
         if not self.can_show_media_library(viewer):
@@ -2383,9 +2541,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             chat = origin
         if chat is not None and chat.getDialogId() == dialog:
             fragment.setChatInfo(chat.getCurrentChatInfo())
+            parent = chat.getParentLayout()
+            if parent is not None and parent.getLastFragment() == chat:
+                origin = chat
         route = self.capture_library_return(viewer, activity, fragment, origin, chat, message)
         self.library_return = route
-        if not activity.presentFragment(fragment, False, True):
+        presented = activity.presentFragment(fragment, False, True)
+        # On tablets the native delegate can present in the layers layout and return false.
+        if not presented and not self.library_is_front(route):
             self.library_return = closing
             return False
         focus = route.focus = self.pending_media_library = (fragment, dialog, message_id, source)
@@ -2739,29 +2902,26 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             self.pending_media_library = None
 
     def install_library_selection(self, route):
-        host = route.fragment.getFragmentView()
-        if host is None:
-            return
+        listing = route.focus_geometry[0]
         if route.selection is not None:
-            if route.selection.host == host:
+            if route.selection.listing == listing:
                 return
             self.remove_library_selection(route)
-        host = cast(self.frame_layout, host)
-        marker = self.image_view(host.getContext())
+        marker = self.image_view(listing.getContext())
         marker.setImageResource(self.drawable.msg_views)
         marker.setScaleType(self.fit_center)
         marker.setColorFilter(jint(0xFF34210E - (1 << 32)))
         marker.setBackground(self.round_background(jint(0xFFFFD28D - (1 << 32)), 24))
         marker.setVisibility(4)
         marker.setImportantForAccessibility(2)
-        # This overlay is drawn above every child, including a video preview added later.
-        host.getOverlay().add(marker)
-        route.selection = LibrarySelection(host, marker)
+        marker.setTranslationZ(float(self.dp(1)))
+        route.selection = LibrarySelection(listing, marker)
 
     def remove_library_selection(self, route):
         selection = route.selection
         if selection is not None:
-            selection.host.getOverlay().remove(selection.marker)
+            if selection.cell is not None:
+                selection.cell.getOverlay().remove(selection.marker)
             route.selection = None
         route.selection_cell = None
 
@@ -2778,8 +2938,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         layout = self.library_layout.get(route.fragment)
         if layout is not None and self.library_adapter.get(layout) == param.thisObject:
             cell = param.args[0].itemView
-            if self.library_cell_matches(cell, route.key):
+            matches = self.library_cell_matches(cell, route.key)
+            if matches:
                 route.selection_cell = self.weak_reference(cell)
+            else:
+                if route.selection is not None and route.selection.cell == cell:
+                    route.selection.marker.setVisibility(4)
+                preview = self.library_preview
+                if preview is not None and preview.cell == cell:
+                    preview.frame.setVisibility(4)
 
     def update_library_selection(self, param):
         route = self.library_return
@@ -2811,14 +2978,18 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if size < self.dp(10):
             return False
         margin = max(1, size // 6)
-        x = round(cell.getX() + right) - size - margin
-        y = round(cell.getY() + top) + margin
-        if x < 0 or x + size > listing.getWidth() or y < view_top or y + size > view_bottom:
+        x = round(right) - size - margin
+        y = round(top) + margin
+        grid_y = cell.getY() + y
+        if grid_y < view_top or grid_y + size > view_bottom:
             return False
-        origin_x, origin_y = self.view_origin(listing, selection.host)
-        x, y = x + origin_x, y + origin_y
-        geometry = (x, y, size)
         marker = selection.marker
+        if selection.cell != cell:
+            if selection.cell is not None:
+                selection.cell.getOverlay().remove(marker)
+            cell.getOverlay().add(marker)
+            selection.cell = cell
+        geometry = (x, y, size)
         if geometry != selection.geometry:
             if selection.geometry is None or selection.geometry[2] != size:
                 inset = max(1, round(size * 0.21))
@@ -2957,9 +3128,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 run_on_ui_thread(lambda: plugin.stop_library_preview(self.preview), 1)
 
             def onVideoSizeChanged(self, width, height, rotation, ratio):
-                if width > 0 and height > 0:
-                    self.preview.aspect.setAspectRatio(jfloat(width * ratio / height), rotation)
-                    self.preview.geometry = None
+                if width > 0 and height > 0 and plugin.library_preview is self.preview:
+                    aspect = width * (ratio if ratio > 0 else 1.0) / height
+                    if rotation in (90, 270):
+                        aspect = 1 / aspect
+                    preview = self.preview
+                    preview.aspect.setAspectRatio(jfloat(aspect), rotation)
+                    preview.geometry = None
+                    plugin.position_library_preview(preview, preview.cell)
 
             def onRenderedFirstFrame(self, *_):
                 self.preview.first_frame = True
@@ -2980,7 +3156,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
 
     def start_library_preview(self, preview, cell):
         context = cell.getContext()
-        preview.host = cast(self.frame_layout, preview.fragment.getFragmentView())
         preview.frame = self.frame_layout(context)
         preview.aspect = self.library_aspect(context)
         preview.aspect.setResizeMode(4)  # AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -2989,9 +3164,10 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         texture.setOpaque(False)
         preview.aspect.addView(texture, self.frame_params(-1, -1))
         preview.frame.addView(preview.aspect, self.frame_params(-1, -1, 17))
-        preview.host.addView(preview.frame, self.frame_params(0, 0, 51))
         preview.cell = cell
         preview.deadline = monotonic() + 12
+        # Sharing the tile's overlay also shares its scroll and edge-stretch transforms.
+        cell.getOverlay().add(preview.frame)
         self.position_library_preview(preview, cell)
         player = preview.player = self.library_player_type(False, True)
         player.setDelegate(self.library_delegate(preview))
@@ -3003,16 +3179,12 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         player.setPlayWhenReady(True)
 
     def position_library_preview(self, preview, cell):
-        listing = preview.listing
         image, bounds = self.library_thumbnail_bounds(cell)
         left, top, right, bottom = map(round, bounds)
-        x, y = round(cell.getX()) + left, round(cell.getY()) + top
-        w, h = right - left, bottom - top
-        top = max(0, listing.getPaddingTop() - y)
-        bottom = min(h, listing.getHeight() - listing.getPaddingBottom() - y)
-        if w <= 0 or bottom <= top:
+        width, height = right - left, bottom - top
+        if image is None or width <= 0 or height <= 0:
             return False
-        if self.sdk >= 33 and image is not None:
+        if self.sdk >= 33:
             corners = self.library_corner_radii(image)
             if corners != preview.corner_radii:
                 if preview.outline_mask is None:
@@ -3022,20 +3194,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                     preview.frame.setClipToOutline(True)
                 preview.outline_mask.setCornerRadii(self.thumbnail_fade_positions(corners))
                 preview.corner_radii = corners
-        list_x, list_y = self.view_origin(listing, preview.host)
-        x, y = x + list_x, y + list_y
-        geometry = x, y, w, h, top, bottom
+        geometry = (left, top, right, bottom)
         if geometry != preview.geometry:
             frame = preview.frame
-            if preview.geometry is None or preview.geometry[2:4] != (w, h):
-                exact = self.measure_spec.EXACTLY
-                params = frame.getLayoutParams()
-                params.width, params.height = w, h
-                frame.measure(self.measure_spec.makeMeasureSpec(w, exact), self.measure_spec.makeMeasureSpec(h, exact))
-                frame.layout(0, 0, w, h)
-            frame.setTranslationX(jfloat(x))
-            frame.setTranslationY(jfloat(y))
-            frame.setClipBounds(self.rect(0, top, w, bottom))
+            # The overlay is outside RecyclerView's measure pass. The video aspect may
+            # change even when the outer tile keeps exactly the same dimensions.
+            exact = self.measure_spec.EXACTLY
+            frame.measure(self.measure_spec.makeMeasureSpec(width, exact),
+                          self.measure_spec.makeMeasureSpec(height, exact))
+            frame.layout(*geometry)
             preview.geometry = geometry
         return True
 
@@ -3055,14 +3222,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if route is not None and route.fragment == preview.fragment and route.viewer.isVisible():
                 run_on_ui_thread(lambda: self.update_library_preview(preview), 32)
                 return
-            if listing.getScrollState() != 0:
-                if preview.player is not None and not preview.scrolling:
-                    preview.scrolling = True
-                    preview.frame.setVisibility(4)
-                    preview.player.setPlayWhenReady(False)
-                run_on_ui_thread(lambda: self.update_library_preview(preview), 100)
-                return
-            if preview.player is None and (listing.isLayoutRequested() or listing.hasPendingAdapterUpdates()):
+            if preview.player is None and (listing.getScrollState() != 0 or listing.isLayoutRequested()
+                                           or listing.hasPendingAdapterUpdates()):
                 run_on_ui_thread(lambda: self.update_library_preview(preview), 32)
                 return
             cell = preview.cell
@@ -3075,16 +3236,17 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 message = cell.getMessageObject()
                 matches = (cell.getParent() == listing and message is not None
                            and message.getId() == preview.message_id and message.getDialogId() == preview.dialog)
+                on_screen = matches and cell.getLocalVisibleRect(self.library_visible_rect)
                 if preview.player is None:
-                    if matches and cell.getWidth() > 0 and cell.getHeight() > 0:
+                    if on_screen and self.library_thumbnail_bounds(cell)[0] is not None:
                         self.start_library_preview(preview, cell)
-                elif not matches or not self.position_library_preview(preview, cell):
+                elif not on_screen or not self.position_library_preview(preview, cell):
                     self.stop_library_preview(preview)
                     return
-                elif preview.scrolling:
-                    preview.scrolling = False
-                    preview.frame.setVisibility(0)
-                    preview.player.setPlayWhenReady(True)
+                else:
+                    visibility = 4 if listing.isChangeColumnsAnimation() else 0
+                    if preview.frame.getVisibility() != visibility:
+                        preview.frame.setVisibility(visibility)
             run_on_ui_thread(lambda: self.update_library_preview(preview), 60)
         except Exception as error:
             self.log(f"Media library video preview failed: {type(error).__name__}: {error}")
@@ -3099,10 +3261,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if preview.player is not None:
                 preview.player.releasePlayer(False)
         finally:
-            if preview.frame is not None:
-                parent = preview.frame.getParent()
-                if parent is not None:
-                    parent.removeView(preview.frame)
+            if preview.frame is not None and preview.cell is not None:
+                preview.cell.getOverlay().remove(preview.frame)
 
     def leave_media_library(self, fragment):
         if self.pending_media_library is not None and self.pending_media_library[0] == fragment:
@@ -3131,7 +3291,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         if action == MEDIA_BOOKMARK_MENU_ID:
             param.setResult(None)
-            self.bookmark_current_media(viewer)
+            if self.option("bookmarks"):
+                self.bookmark_current_media(viewer)
             return
         if action == SHOW_ALL_MEDIA_MENU_ID:
             enabled = ((self.option("video_toolbar") and self.video_surface(viewer))
@@ -3223,7 +3384,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         menu = self.header_menu.get(viewer)
         self.bookmark_items = [(ref, item) for ref, item in self.bookmark_items if ref.get() is not None]
         item = next((item for ref, item in self.bookmark_items if ref.get() == menu), None)
-        message = viewer.getCurrentMessageObject() if enabled else None
+        message = viewer.getCurrentMessageObject() if enabled and self.option("bookmarks") else None
         enabled = message is not None and message.getId() != 0 and not message.isSponsored()
         if item is None and enabled and menu is not None:
             overflow = self.gallery_menu.get(viewer)
@@ -3634,6 +3795,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             lambda result, error: run_on_ui_thread(lambda: receive(result, error)), account))
 
     def track_bookmark_chat(self, chat):
+        if not self.option("bookmarks"):
+            return
         account = int(chat.getCurrentAccount())
         owner = int(self.bookmark_users.getInstance(account).getClientUserId())
         listing = chat.getChatListView()
@@ -3649,7 +3812,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.request_saved_bookmark_page(account, owner)
 
     def after_bookmark_queued(self, param):
-        if not self.active or int(param.args[2]) != 0:
+        if not self.active or not self.option("bookmarks") or int(param.args[2]) != 0:
             return
         dialog = int(param.args[0])
         if dialog <= 0:
@@ -3680,7 +3843,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
 
     def after_bookmark_notification(self, param):
         event = int(param.args[0])
-        if not self.active or event not in (
+        if not self.active or not self.option("bookmarks") or event not in (
                 self.bookmark_new, self.bookmark_ack, self.bookmark_deleted, self.bookmark_send_error):
             return
         account = self.bookmark_notification_account.getInt(param.thisObject)
@@ -3878,7 +4041,13 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 return
             x, y = cell.getEventX(event), cell.getEventY(event)
             left, top, size = bounds
-            if not (left <= x < left + size and top <= y < top + size):
+            # Match the native share hitbox and divide overlapping padding in the gap.
+            split = (top + size + cell.getSideButtonStartY()) / 2
+            bottom = min(top + self.dp(38), split)
+            hit_top = max(0, bottom - self.dp(24) - self.dp(38))
+            if not (left - self.dp(24) <= x <= left + self.dp(40) and hit_top <= y < bottom):
+                return
+            if not left <= x < left + size and cell.isInsideBackground(x, y):
                 return
             pressed = [self.weak_reference(cell), message, x, y, False]
             self.bookmark_press = pressed
@@ -3948,14 +4117,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
 
     def after_bookmark_change(self, param):
         result = param.getResult()
-        if self.active and result and result != self.bookmark_result.LIMIT_REACHED:
+        if self.active and self.option("bookmarks") and result and result != self.bookmark_result.LIMIT_REACHED:
             account = int(param.args[0])
             self.refresh_bookmark_views(account)
             self.request_bookmark_index(account, refresh=True)
 
     def before_bookmark_chat_action(self, param):
         action = int(param.args[0])
-        if not self.active or action not in (CHAT_SAVE_MESSAGE_ID, CHAT_BOOKMARK_MESSAGE_ID):
+        if not self.active or not self.option("bookmarks") or action not in (CHAT_SAVE_MESSAGE_ID, CHAT_BOOKMARK_MESSAGE_ID):
             return
         chat = param.thisObject
         selection = tuple(part.get(chat) for part in self.bookmark_selection)
@@ -4323,7 +4492,18 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         defer_controls = (automatic and not animate_controls and orientation == SENSOR_LANDSCAPE
                           and self.option("video_toolbar"))
         if defer_controls:
-            self.opening_landscape_controls = (self.fullscreen_session[0], self.current_media_key(viewer))
+            pending = self.opening_landscape_controls = (self.fullscreen_session[0], self.current_media_key(viewer))
+
+            def show_if_orientation_did_not_change():
+                if self.opening_landscape_controls is not pending:
+                    return
+                self.opening_landscape_controls = None
+                current = pending[0].get()
+                if current is not None and current.isVisible() and self.current_media_key(current) == pending[1]:
+                    self.call(current, "toggleActionBar", self.boolean(True), self.boolean(False))
+
+            # Large-screen Android can leave the current orientation in place.
+            run_on_ui_thread(show_if_orientation_did_not_change, 500)
         if orientation is not None:
             activity.setRequestedOrientation(self.playback_orientation(viewer, orientation))
         if not defer_controls:
@@ -4410,8 +4590,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         target = self.axis_target
         if not self.active or not self.option("orientation") or target is None:
             return
-        ref, key, direction = target
-        viewer = ref.get()
+        viewer = target[0].get()
         if viewer is None or not viewer.isVisible() or self.orientation_listener.get(viewer) != param.thisObject:
             return
         param.setResult(None)
@@ -4462,22 +4641,23 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             session[1].unregisterListener(session[2])
 
     def update_device_rotation(self, viewer, rotation):
-        if rotation == getattr(self, "sensed_device_rotation", None):
+        previous = self.sensed_device_rotation
+        if not self.active or not self.option("orientation") or rotation is None or rotation == previous:
             return
         activity = viewer.getParentActivity()
         if activity is None:
             return
         self.sensed_device_rotation = rotation
-        self.sensed_device_orientation = None
-        if rotation is not None:
-            display = activity.getWindowManager().getDefaultDisplay()
-            mode = display.getMode()
-            resources = activity.getResources()
-            reverse_id = resources.getIdentifier("config_reverseDefaultRotation", "bool", "android")
-            reverse_default = reverse_id != 0 and resources.getBoolean(reverse_id)
-            self.sensed_device_orientation = device_orientation_request(
-                rotation, mode.getPhysicalWidth() > mode.getPhysicalHeight(), reverse_default)
-        self.apply_sensed_axis(viewer)
+        display = activity.getWindowManager().getDefaultDisplay()
+        mode = display.getMode()
+        resources = activity.getResources()
+        reverse_id = resources.getIdentifier("config_reverseDefaultRotation", "bool", "android")
+        reverse_default = reverse_id != 0 and resources.getBoolean(reverse_id)
+        self.sensed_device_orientation = device_orientation_request(
+            rotation, mode.getPhysicalWidth() > mode.getPhysicalHeight(), reverse_default)
+        entry = self.auto_entry
+        if previous is not None or (entry is not None and entry[0].get() == viewer and entry[2]):
+            self.apply_sensed_axis(viewer)
 
     def apply_sensed_axis(self, viewer):
         target = self.axis_target
@@ -4573,7 +4753,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if (not self.active or not viewer.isVisible()
                 or (self.pending_chat_jump is not None and self.pending_chat_jump[0].get() == viewer)
                 or (getattr(self, "library_resume", None) is not None and self.library_resume.viewer == viewer)
-                or not (self.option("auto_fullscreen") or self.option("orientation"))):
+                or not (self.option("auto_fullscreen") or self.option("auto_fullscreen_on_switch")
+                        or self.option("orientation"))):
             return
         message = viewer.getCurrentMessageObject()
         photo = self.photo_surface(viewer)
@@ -4584,9 +4765,10 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 return
             entry = self.auto_entry = (self.weak_reference(viewer), key, False)
         if not entry[2] and entry[1] != key:
+            self.opening_auto_rotation = None
             entry = self.auto_entry = (entry[0], entry[1], True)
-        apply_immediately = self.option("auto_fullscreen") and (
-            self.option("auto_fullscreen_on_switch") if entry[2] else not photo)
+        apply_immediately = (self.option("auto_fullscreen_on_switch") if entry[2]
+                             else self.option("auto_fullscreen") and not photo)
         activity = viewer.getParentActivity()
         if (message is None or (not photo and not message.isVideo()) or message.isSponsored() or activity is None
                 or self.edit_mode.getInt(viewer)
@@ -4619,12 +4801,11 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         window = self.window.get(viewer)
         horizontal = window is not None and window.getWidth() > window.getHeight()
-        if not apply_immediately or (session is not None and session[0].get() == viewer and not self.automatic_fullscreen):
-            if self.option("orientation"):
-                if self.sensed_playback_axis() == direction:
-                    self.apply_sensed_axis(viewer)
-                elif horizontal == (direction == SENSOR_LANDSCAPE):
-                    self.lock_playback_axis(viewer, direction)
+        if session is not None and session[0].get() == viewer and not self.automatic_fullscreen:
+            return
+        if not apply_immediately:
+            if entry[2] and self.option("orientation"):
+                self.apply_sensed_axis(viewer)
             return
         if direction == SENSOR_LANDSCAPE:
             if not horizontal and (session is None or session[0].get() != viewer):
@@ -4857,6 +5038,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         window, event = param.thisObject, param.args[0]
         viewer = self.window_outer.get(window)
         action = event.getActionMasked()
+        # Hover, wheel and stylus-button events are handled by Android and the native viewer.
+        if action not in (0, 1, 2, 3, 5, 6):
+            return
         if action in (0, 1, 3, 5):
             self.swipe_tick_pending = None
         if self.route_thumbnail_touch(viewer, window, event, action):
@@ -5011,10 +5195,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                     volume_anchor = True
                 self.swipe = (x, y, zone, full, True, initial)
         if captured and zone != "fullscreen" and action in (1, 2) and initial is not None:
-            height = window.getHeight()
-            if zone == "volume":
-                height = min(height, self.dp(400))
-            level = swipe_level(initial, dy, height, 0.0)
+            level = swipe_level(initial, dy, window.getHeight(), 0.0)
             applied = initial if volume_anchor else self.set_adjustment(viewer, window, zone, level)
             if applied is not None:
                 step = self.adjustment_step(level if zone == "volume" else applied)
@@ -5570,27 +5751,29 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         controls = self.controls.get(viewer)
         compact = self.compact_control(viewer)
         width, height = (self.measure_spec.getSize(int(arg)) for arg in param.args)
+        wide = wide_media_layout(self.dp, width, height)
+        scale = media_layout_scale(self.dp, width, height)
         self.set_landscape_header(viewer, param.thisObject, width > height and (show or photo_style))
         if not (show or photo_style):
             self.restore_header_buttons(viewer)
-        use_compact = show and compact is not None and width > height
-        self.header_height_stack[-1] = use_compact
+        use_compact = show and compact is not None and wide
+        if wide and (show or photo_style):
+            self.header_height_stack[-1] = self.dp(COMPACT_HEADER_HEIGHT * scale)
         if compact is not None:
             compact.setVisibility(0 if use_compact else 8)
         if controls is not None and self.fullscreen_control(viewer) is not None:
-            control_height = (SCRUBBER_HEIGHT + COMPACT_TOOLS_ROW_HEIGHT + 2 * COMPACT_VISIBLE_GAP
-                              - SCRUBBER_TRANSPARENT_TAIL
-                              if use_compact else VIDEO_CONTROLS_HEIGHT)
+            control_height = (SCRUBBER_HEIGHT + (COMPACT_TOOLS_ROW_HEIGHT + 2 * COMPACT_VISIBLE_GAP) * scale
+                              - SCRUBBER_TRANSPARENT_TAIL if use_compact else VIDEO_CONTROLS_HEIGHT)
             controls.getLayoutParams().height = self.dp(control_height if show else 48)
         self.style_album_strip(viewer, self.option("album_thumbnails") and (video or photo), show or photo_style)
         self.prepare_thumbnail_rail(viewer, param.thisObject, width, height,
                                     self.option("album_thumbnails") and (video or photo))
-        self.prepare_top_caption(viewer, param.thisObject, show or photo_style)
+        self.prepare_top_caption(viewer, param.thisObject, show or photo_style, scale)
         self.prepare_photo_header(viewer, param.thisObject, photo_style and self.top_caption(viewer) is None)
-        self.prepare_media_bookmark(viewer, show or photo_style)
+        self.prepare_media_bookmark(viewer, video or photo)
         self.style_popup_rows(viewer, show, photo_style)
         self.style_video_shadows(viewer, show or photo_style)
-        self.style_header_icons(viewer, show or photo_style)
+        self.style_header_icons(viewer, show or photo_style, scale)
         if show and background is not None and self.lookup_row(background) is not None:
             self.hide_header(self.video_menu.get(viewer))
 
@@ -5819,10 +6002,17 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             self.header_height_stack.pop()
 
     def before_container_layout(self, param):
-        self.header_height_stack.append(False)
-        viewer = self.outer.get(param.thisObject)
-        compact = self.compact_control(viewer)
-        self.header_height_stack[-1] = compact is not None and compact.getVisibility() == 0
+        container = param.thisObject
+        self.push_compact_header_height(self.outer.get(container), container)
+
+    def push_compact_header_height(self, viewer, container):
+        width, height = container.getMeasuredWidth(), container.getMeasuredHeight()
+        height_limit = False
+        if (wide_media_layout(self.dp, width, height)
+                and ((self.option("video_toolbar") and self.video_surface(viewer))
+                     or (self.option("photo_shadows") and self.photo_surface(viewer)))):
+            height_limit = self.dp(COMPACT_HEADER_HEIGHT * media_layout_scale(self.dp, width, height))
+        self.header_height_stack.append(height_limit)
 
     def landscape_media_viewport(self, container):
         if container is None:
@@ -5864,8 +6054,10 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 button = view.get()
                 if owner.get() == viewer and button is not None and button.getVisibility() == 0:
                     self.position_zoom_reset(viewer, button)
-            if ((self.option("video_toolbar") and self.video_surface(viewer))
-                    or (self.option("photo_shadows") and self.photo_surface(viewer))):
+            video_toolbar = self.option("video_toolbar") and self.video_surface(viewer)
+            if video_toolbar:
+                self.refresh_fullscreen_button(viewer)
+            if video_toolbar or (self.option("photo_shadows") and self.photo_surface(viewer)):
                 self.align_header_buttons(viewer)
                 self.align_caption_header(viewer)
                 self.call(viewer, "updateActionBarTitlePadding")
@@ -5899,7 +6091,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
     def compact_header_height(self, param):
         if (self.header_height_stack and self.header_height_stack[-1]
                 and self.looper.myLooper() == self.ui_looper):
-            height = min(int(param.getResult()), self.dp(COMPACT_HEADER_HEIGHT))
+            height = min(int(param.getResult()), self.header_height_stack[-1])
             param.setResult(self.integer(height))
 
     def align_header_buttons(self, viewer):
@@ -5926,18 +6118,16 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         _, _, menu_x, _, back_x = self.header_buttons
         left = bar.getLeft() + back.getLeft() + back_x + back.getWidth() / 2
         right = bar.getLeft() + menu.getLeft() + menu_x + rightmost
-        landscape = self.landscape_header is not None and self.landscape_header[0] == viewer
-        gutter = (landscape_gutter(self.dp, bar.getWidth() + self.thumbnail_right_reservation(viewer)) + self.dp(18)
-                  if landscape else self.dp(VIDEO_TOOL_SIZE // 2))
-        target_left, target_right = bar.getLeft() + gutter, bar.getRight() - gutter
-        controls = self.controls.get(viewer)
-        compact = self.compact_control(viewer)
-        if (landscape and controls is not None and controls.getVisibility() == 0
-                and compact is not None and compact.getVisibility() == 0):
-            play, fullscreen = self.playback_control(viewer), self.fullscreen_control(viewer)
-            if play is not None and fullscreen is not None and play.getWidth() > 0 and fullscreen.getWidth() > 0:
-                target_left = controls.getLeft() + play.getLeft() + play.getWidth() / 2
-                target_right = controls.getLeft() + fullscreen.getLeft() + fullscreen.getWidth() / 2
+        container = bar.getParent()
+        wide = container is not None and wide_media_layout(self.dp, container.getWidth(), container.getHeight())
+        if wide:
+            scale = media_layout_scale(self.dp, container.getWidth(), container.getHeight())
+            gutter_left, gutter_right = self.scrubber_margins(viewer, bar, True, bar.getWidth(), scale)
+            inset = self.dp(SCRUBBER_TRACK_INSET)
+            target_left, target_right = bar.getLeft() + gutter_left + inset, bar.getRight() - gutter_right - inset
+        else:
+            gutter = self.dp(VIDEO_TOOL_SIZE // 2)
+            target_left, target_right = bar.getLeft() + gutter, bar.getRight() - gutter
         if target_left >= target_right:
             return
         back.setTranslationX(float(back_x + target_left - left))
@@ -5951,7 +6141,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             menu.setTranslationX(menu_x)
             back.setTranslationX(back_x)
 
-    def style_header_icons(self, viewer, enabled):
+    def style_header_icons(self, viewer, enabled, ui_scale=1.0):
         icons = [(self.header_back.get(viewer), VIEWER_BACK_ICON_SIZE)]
         menu = self.header_menu.get(viewer)
         if menu is not None:
@@ -5964,21 +6154,28 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         for icon, target in icons:
             if icon is None:
                 continue
-            index = next((i for i, (ref, _, _) in enumerate(self.header_icons) if ref.get() == icon), None)
-            if enabled and index is None:
-                scale_x, scale_y = icon.getScaleX(), icon.getScaleY()
+            index = next((i for i, (ref, *_) in enumerate(self.header_icons) if ref.get() == icon), None)
+            if enabled:
+                size = self.dp(target * ui_scale)
+                if index is not None and self.header_icons[index][3] == size:
+                    continue
                 drawable = icon.getDrawable()
                 if drawable is None:
                     continue
                 intrinsic = max(drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight())
                 if intrinsic <= 0:
                     continue
-                scale = self.dp(target) / intrinsic
-                self.header_icons.append((self.weak_reference(icon), scale_x, scale_y))
+                if index is None:
+                    scale_x, scale_y = icon.getScaleX(), icon.getScaleY()
+                    self.header_icons.append((self.weak_reference(icon), scale_x, scale_y, size))
+                else:
+                    ref, scale_x, scale_y, _ = self.header_icons[index]
+                    self.header_icons[index] = (ref, scale_x, scale_y, size)
+                scale = size / intrinsic
                 icon.setScaleX(float(scale_x * scale))
                 icon.setScaleY(float(scale_y * scale))
-            elif not enabled and index is not None:
-                _, scale_x, scale_y = self.header_icons.pop(index)
+            elif index is not None:
+                _, scale_x, scale_y, _ = self.header_icons.pop(index)
                 icon.setScaleX(scale_x)
                 icon.setScaleY(scale_y)
 
@@ -6037,7 +6234,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 item = items.get(position)
                 key = thumbnail_item_key(item)
                 if (key[:2] != (account, dialog) or key[2] <= 0 or not (item.isVideo() or item.isPhoto())
-                        or item.isRestrictedMessage or item.isHiddenSensitive()
+                        or item.isRestrictedMessage or item.isHiddenSensitive() or unavailable_deleted_media(item)
                         or (hidden is not None and hidden(item, chat, None))):
                     continue
                 neighbors.append(item)
@@ -6138,25 +6335,99 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         return (min(0, rail.offsets[0] + center_offset),
                 max(0, rail.extent - viewport, rail.offsets[-1] + center_offset))
 
-    def prefetch_thumbnail_edge(self, rail, delta):
-        request = getattr(self, "on_thumbnail_edge", None)
-        if request is None or rail.source is None or rail.dirty or rail.provisional or not rail.source[1]:
+    def prefetch_thumbnail_edge(self, rail, delta, velocity=0):
+        if rail.source is None or rail.dirty or rail.provisional or not rail.source[1] or rail.viewport <= 0:
             return
-        lookahead = max(self.dp(100), min(self.dp(320), rail.viewport))
+        viewport = rail.viewport
+        lookahead = min(6 * viewport, max(3 * viewport, viewport + abs(velocity) * 0.85))
+        lookahead = max(self.dp(192), lookahead)
         if delta < 0 and rail.position <= lookahead:
-            request(rail.viewer, 0, "older")
-        elif delta > 0 and rail.position + rail.viewport >= rail.extent - lookahead:
-            request(rail.viewer, rail.source[1] - 1, "newer")
+            index, before = 0, True
+        elif delta > 0 and rail.position + viewport >= rail.extent - lookahead:
+            index, before = rail.source[1] - 1, False
+        else:
+            return
+        now = monotonic()
+        last = rail.prefetch_check
+        if last is not None and last[0] is rail.source and last[1] == before and now - last[2] < 0.12:
+            return
+        rail.prefetch_check = (rail.source, before, now)
+        request = getattr(self, "on_thumbnail_edge", None)
+        if request is None or not request(rail.viewer, index, "older" if before else "newer"):
+            self.prefetch_native_thumbnail_page(rail.viewer, before)
 
-    def move_thumbnail_rail(self, rail, position):
+    def prefetch_native_thumbnail_page(self, viewer, before):
+        if (not viewer.isVisible() or self.thumbnail_page_loading.getBoolean(viewer)
+                or self.searching_album.getBoolean(viewer) or self.thumbnail_filtered.getBoolean(viewer)):
+            return
+        from_library = self.thumbnail_from_library.getBoolean(viewer)
+        if not before and not from_library:
+            return  # The chat viewer's native list begins at its latest loaded end.
+        images = self.album_messages.get(viewer)
+        size = images.size()
+        if not size:
+            return
+        start = self.thumbnail_start.getInt(viewer) if from_library else 0
+        if from_library and before:
+            if start <= 0:
+                return
+        elif start + size >= sum(count.getInt(viewer) for count in self.thumbnail_counts):
+            return
+        dialog, merged, topic = (value.getLong(viewer) for value in self.viewer_dialogs)
+        if not dialog:
+            return
+        edge = images.get(0 if before else size - 1)
+        boundary = edge.getId()
+        ends = self.thumbnail_ends.get(viewer)
+        forwards = from_library and before
+        if not forwards and ends[0]:
+            if not merged or ends[1]:
+                return
+            dialog = merged
+            if edge.getDialogId() != dialog:
+                boundary = 0
+        if from_library:
+            provider = self.viewer_provider.get(viewer)
+            if provider is not None and provider.loadMore():
+                return
+        self.thumbnail_page_loading.setBoolean(viewer, True)
+        try:
+            self.thumbnail_media_controller.getInstance(self.thumbnail_account.getInt(viewer)).loadMedia(
+                dialog, 40 if from_library else 80, 0 if forwards else boundary, boundary if forwards else 0,
+                self.thumbnail_media_kind.getInt(viewer), topic, 1, self.thumbnail_viewer_guid.getInt(viewer),
+                0, self.thumbnail_media_tag.get(viewer), None)
+        except Exception as error:
+            self.thumbnail_page_loading.setBoolean(viewer, False)
+            self.log(f"Side thumbnail page failed: {type(error).__name__}")
+
+    def refresh_sidebar_page(self, viewer):
+        rail = self.thumbnail_rail
+        if rail is not None and rail.viewer == viewer:
+            rail.dirty = True
+            rail.container.requestLayout()
+            rail.container.invalidate()
+
+    def continue_sidebar_page(self, viewer, direction):
+        rail = self.thumbnail_rail
+        motion = -1 if direction == "older" else 1
+        if (rail is not None and rail.viewer == viewer and rail.scroll_direction == motion
+                and not rail.collapsed and not rail.follow_selection):
+            self.prefetch_thumbnail_edge(rail, motion)
+
+    def move_thumbnail_rail(self, rail, position, velocity=0):
+        requested = round(position)
         minimum, maximum = self.thumbnail_scroll_limits(rail, rail.viewport)
-        position = max(minimum, min(round(position), maximum))
+        position = max(minimum, min(requested, maximum))
         delta = position - rail.position
-        if delta:
+        direction = requested - rail.position
+        if direction:
+            rail.scroll_direction = 1 if direction > 0 else -1
             rail.follow_selection = False
+        if delta:
             rail.position = position
-            rail.scroll_direction = 1 if delta > 0 else -1
-            self.prefetch_thumbnail_edge(rail, delta)
+        if direction:
+            self.prefetch_thumbnail_edge(rail, direction, velocity)
+        if delta:
             window = (self.thumbnail_visible_range(rail), rail.scroll_direction, rail.slide_motion is not None)
             if rail.loaded_window != window:
                 self.schedule_thumbnail_window(rail)
@@ -6262,15 +6533,48 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         def frame():
             if getattr(self, "thumbnail_rail", None) is not rail or rail.slide_motion is not motion:
                 return
+            before = rail.slide
             self.advance_thumbnail_slide(rail)
-            if rail.landscape or rail.bottom_docked:
+            if rail.slide_motion is None:
                 rail.container.requestLayout()
-            else:
-                rail.container.invalidate()
+            elif not rail.container.isLayoutRequested():
+                self.layout_thumbnail_slide_frame(rail, before)
+            rail.container.postInvalidateOnAnimation()
             if rail.slide_motion is motion:
-                rail.container.postOnAnimation(R(frame))
+                rail.container.postOnAnimation(callback)
 
-        rail.container.postOnAnimation(R(frame))
+        callback = R(frame)
+        rail.container.postOnAnimation(callback)
+
+    def layout_thumbnail_slide_frame(self, rail, previous_slide):
+        container, viewer = rail.container, rail.viewer
+        if rail.wide_layout and rail.reserved_views:
+            previous = rail.right_reservation
+            self.measure_thumbnail_side_insets(viewer, container, rail, container.getWidth(), container.getHeight())
+            delta = previous - rail.right_reservation
+            if delta:
+                exact = self.measure_spec.EXACTLY
+                self.push_compact_header_height(viewer, container)
+                try:
+                    # ActionBar reads the native height again when the sidebar measures it directly.
+                    for view, _ in rail.reserved_views:
+                        width = max(1, view.getWidth() + delta)
+                        height = view.getHeight()
+                        left, top = view.getLeft(), view.getTop()
+                        view.measure(self.measure_spec.makeMeasureSpec(width, exact),
+                                     self.measure_spec.makeMeasureSpec(height, exact))
+                        view.layout(left, top, left + width, top + height)
+                    self.align_header_buttons(viewer)
+                finally:
+                    self.header_height_stack.pop()
+        elif rail.bottom_docked and self.video_surface(viewer):
+            previous = self.thumbnail_bottom_toolbar_lift(rail, previous_slide)
+            current = self.thumbnail_bottom_toolbar_lift(rail)
+            if previous != current:
+                for source in (self.controls, self.background, self.seek_preview):
+                    view = source.get(viewer)
+                    if view is not None and view.getParent() == container:
+                        view.offsetTopAndBottom(previous - current)
 
     def sync_thumbnail_handle(self, rail):
         handle = rail.handle
@@ -6281,6 +6585,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if handle.getVisibility() != visibility:
             handle.setVisibility(visibility)
         if not visible:
+            rail.handle_geometry = None
             return
         width, height = handle.getMeasuredWidth(), handle.getMeasuredHeight()
         offset_x = offset_y = 0
@@ -6296,6 +6601,10 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             top = max(rail.top, min(rail.top + rail.center - height / 2, rail.top + rail.height - height))
             offset_x = round(self.dp(THUMBNAIL_COLLAPSED_HANDLE_OFFSET) * slide)
             rotation = 180.0 * rail.slide - 90.0
+        geometry = (x, top, offset_x, offset_y, rotation, rail.alpha, handle.getLeft(), handle.getTop())
+        if geometry == rail.handle_geometry:
+            return
+        rail.handle_geometry = geometry
         handle.setX(float(x))
         handle.setY(float(top))
         handle.setAlpha(rail.alpha)
@@ -6303,18 +6612,32 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         rail.handle_icon.setTranslationY(float(offset_y))
         rail.handle_icon.setRotation(rotation)
 
-    def thumbnail_bottom_handle_offsets(self, rail):
-        slide = rail.slide if rail.drag_height is None else 1.0 - min(1.0, rail.drag_height / rail.tile_height)
+    def thumbnail_bottom_handle_offsets(self, rail, slide=None):
+        slide = rail.slide if slide is None else slide
+        if rail.drag_height is not None:
+            slide = 1.0 - min(1.0, rail.drag_height / rail.tile_height)
         return (round(self.dp(THUMBNAIL_BOTTOM_HANDLE_LIFT) * (1.0 - slide)),
                 round(self.dp(THUMBNAIL_COLLAPSED_HANDLE_OFFSET) * slide))
 
     def thumbnail_bottom_extent(self, size):
         return size + self.dp(THUMBNAIL_EDGE_PADDING) if size else 0
 
-    def thumbnail_bottom_reservation(self, rail):
+    def thumbnail_bottom_reservation(self, rail, slide=None):
         if rail.drag_height is not None:
             return self.thumbnail_bottom_extent(rail.drag_height)
-        return round(self.thumbnail_bottom_extent(rail.tile_height) * (1.0 - rail.slide))
+        slide = rail.slide if slide is None else slide
+        return round(self.thumbnail_bottom_extent(rail.tile_height) * (1.0 - slide))
+
+    def thumbnail_bottom_toolbar_lift(self, rail, slide=None):
+        lift, tuck = self.thumbnail_bottom_handle_offsets(rail, slide)
+        return self.thumbnail_bottom_reservation(rail, slide) + lift - tuck
+
+    def bottom_rail_shadow_extension(self, viewer, container):
+        rail = getattr(self, "thumbnail_rail", None)
+        if rail is None or rail.viewer != viewer or rail.container != container or not rail.ready or not rail.bottom_docked:
+            return 0
+        # The fully collapsed toolbar lift is negative because the handle is tucked in.
+        return self.thumbnail_bottom_toolbar_lift(rail) + self.dp(THUMBNAIL_COLLAPSED_HANDLE_OFFSET)
 
     def thumbnail_bottom_top(self, rail):
         extent = min(rail.top + rail.height, self.thumbnail_bottom_reservation(rail))
@@ -6360,7 +6683,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
     def maximum_thumbnail_width(self, rail):
         container = rail.container
         width = container.getWidth() - container.getPaddingLeft() - container.getPaddingRight()
-        return thumbnail_dimensions(self.dp, THUMBNAIL_MAX_WIDTH, rail.landscape, width)[0]
+        return thumbnail_dimensions(self.dp, THUMBNAIL_MAX_WIDTH, rail.wide_layout, width)[0]
 
     def route_thumbnail_handle(self, rail, action, x, y):
         handle = rail.handle
@@ -6466,9 +6789,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if action == 2 and event.getPointerCount() == 1:
             dragging = dragging or abs(coordinate - down) >= self.dp(6)
             if dragging:
-                self.move_thumbnail_rail(rail, start + down - coordinate)
                 if now > last_time:
                     velocity = (last - coordinate) * 1000 / (now - last_time)
+                self.move_thumbnail_rail(rail, start + down - coordinate, velocity)
             rail.touch = (down, start, coordinate, now, velocity, dragging)
         elif action == 5:
             rail.touch = (down, start, last, -1, 0.0, True)
@@ -6477,11 +6800,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if action == 1 and dragging and now - last_time < 120:
                 limit = self.dp(3600)
                 speed = round(max(-limit, min(limit, velocity)))
-                start, end = self.thumbnail_scroll_limits(rail, rail.viewport)
-                if (speed > self.dp(50) and rail.position < end) or (speed < -self.dp(50) and rail.position > start):
-                    rail.flinging = True
-                    rail.scroller.fling(0, rail.position, 0, speed, 0, 0, start, end)
-                    rail.container.postInvalidateOnAnimation()
+                self.prefetch_thumbnail_edge(rail, speed, speed)
+                if abs(speed) > self.dp(50):
+                    self.fling_thumbnail_rail(rail, speed)
             elif action == 1 and not dragging and inside:
                 local = coordinate - origin + rail.position
                 index = bisect_right(rail.offsets, local) - 1
@@ -6492,6 +6813,16 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if not rail.flinging and getattr(self, "thumbnail_rail", None) is rail:
                 self.call(viewer, "scheduleActionBarHide")
         return True
+
+    def fling_thumbnail_rail(self, rail, speed):
+        # Keep the native deceleration running while the loaded strip grows.
+        # move_thumbnail_rail still clamps what can actually be shown.
+        runway = 2 * abs(speed) + rail.viewport
+        rail.flinging = True
+        rail.fling_offset = 0
+        rail.scroller.fling(0, rail.position, 0, speed, 0, 0,
+                            rail.position - runway, rail.position + runway)
+        rail.container.postInvalidateOnAnimation()
 
     def remove_thumbnail_rail(self, viewer=None):
         rail = getattr(self, "thumbnail_rail", None)
@@ -6515,7 +6846,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         shown = self.action_bar_visible.getBoolean(viewer)
         rail.alpha = float(bar.getAlpha()) if bar is not None else float(shown)
         control = self.controls.get(viewer)
-        if control is not None and self.option("video_toolbar") and self.video_surface(viewer):
+        if control is not None and self.option("video_toolbar") and getattr(rail, "current_is_video", False):
             if control.getVisibility() == 0:
                 rail.alpha = float(control.getProgress())
                 if rail.bottom_docked:
@@ -6532,7 +6863,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         failure = getattr(self, "thumbnail_failure", None)
         if (failure is not None and failure[:2] == (viewer, self.current_media_key(viewer))
-                and monotonic() < failure[3]):
+                and (failure[2] > 3 or monotonic() < failure[3])):
             return
         try:
             self.update_thumbnail_rail(viewer, container, width, height)
@@ -6577,7 +6908,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if message is not None:
                 self.restore_thumbnail_collapse(rail, message, refresh=True)
                 rail.container.requestLayout()
-        if rail is not None and position_changed and not rail.landscape:
+        if rail is not None and position_changed and not rail.wide_layout:
             rail.container.requestLayout()
 
     def thumbnail_collapse_setting(self, message):
@@ -6631,7 +6962,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             rail.set_right_reservation((), 0)
             return
         rail.left = max(0, width - container.getPaddingRight() - right - self.dp(THUMBNAIL_EDGE_PADDING) - rail.tile_width)
-        if not rail.landscape:
+        if not rail.wide_layout:
             rail.set_right_reservation((), 0)
             return
         status_height = 0
@@ -6661,8 +6992,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         rail = getattr(self, "thumbnail_rail", None)
         landscape = width > height
+        wide = wide_media_layout(self.dp, width, height)
         available_width = width - container.getPaddingLeft() - container.getPaddingRight()
-        bottom_docked = (not landscape and getattr(self, "thumbnail_portrait_position", THUMBNAIL_POSITION_SIDE)
+        bottom_docked = (not wide and getattr(self, "thumbnail_portrait_position", THUMBNAIL_POSITION_SIDE)
                          == THUMBNAIL_POSITION_BOTTOM)
         if bottom_docked:
             stored_height = getattr(self, "thumbnail_bottom_height_dp", 0)
@@ -6672,13 +7004,13 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 edge = max(1, min(self.dp(68), available_width // 5, height // 9))
             dimensions = edge, edge
         else:
-            dimensions = thumbnail_dimensions(self.dp, self.thumbnail_widths_dp[landscape], landscape, available_width)
+            dimensions = thumbnail_dimensions(self.dp, self.thumbnail_widths_dp[landscape], wide, available_width)
         if rail is None or rail.viewer != viewer or rail.container != container:
             self.remove_thumbnail_rail()
             rail = self.thumbnail_rail = ThumbnailRail(viewer, strip, container, dimensions)
             rail.scroller = self.thumbnail_scroller(container.getContext())
         elif (dimensions != (rail.tile_width, rail.tile_height) or rail.landscape != landscape
-              or rail.bottom_docked != bottom_docked):
+              or rail.wide_layout != wide or rail.bottom_docked != bottom_docked):
             rail.tile_width, rail.tile_height = dimensions
             rail.dirty = True
             if rail.touch is not None or rail.flinging or rail.handle_touch is not None:
@@ -6688,7 +7020,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 if rail.handle is not None:
                     rail.handle.setPressed(False)
                 self.call(viewer, "scheduleActionBarHide")
-        rail.landscape = landscape
+        rail.landscape, rail.wide_layout = landscape, wide
         if rail.bottom_docked != bottom_docked:
             rail.bottom_docked = bottom_docked
             rail.follow_selection = True
@@ -6747,17 +7079,23 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 self.keep_thumbnail_cells(rail, entries)
                 rail.entries, rail.extent = entries, extent
                 rail.offsets = [offset for offset, _ in entries]
+                rail.item_offsets = {thumbnail_item_key(item): start for start, item in entries
+                                     if not thumbnail_divider(item)}
                 rail.pending_offset = None
                 rail.center_pending = False
                 if anchor is not None and same_thumbnail_item(rail.selected, current):
                     rail.pending_offset = next((start + anchor[1] for start, item in entries
                                                 if same_thumbnail_item(item, anchor[0])), None)
-        if not same_thumbnail_item(rail.selected, current) or (changed and rail.pending_offset is None):
+        selection_changed = not same_thumbnail_item(rail.selected, current)
+        if changed or selection_changed:
+            rail.selected_offset = rail.item_offsets.get(thumbnail_item_key(current), 0)
+        if selection_changed or (changed and rail.pending_offset is None):
             rail.follow_selection = True
             rail.selected = current
-            rail.pending_offset = next((start for start, item in rail.entries if same_thumbnail_item(item, current)), 0)
+            rail.pending_offset = rail.selected_offset
             rail.center_pending = True
         rail.ready = True
+        rail.current_is_video = bool(current.isVideo())
         if strip is not None and strip.getVisibility() != 8:
             strip.setVisibility(8)
         self.sync_thumbnail_visibility(viewer)
@@ -6818,17 +7156,29 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                                         if same_thumbnail_item(item, rail.selected)), 0)
             rail.center_pending = True
         rail.center = center
+        previous = rail.position
+        reanchored = rail.pending_offset is not None and not rail.follow_selection
         rail.position = self.thumbnail_scroll_offset(rail, viewport)
         rail.pending_offset = None
+        if rail.flinging:
+            rail.fling_offset += rail.position - previous
+        if reanchored and rail.touch is not None and rail.touch[-1]:
+            _, _, last, time, velocity, dragging = rail.touch
+            rail.touch = (last, rail.position, last, time, velocity, dragging)
         self.schedule_thumbnail_window(rail)
         self.schedule_thumbnail_warmup(rail)
+        if not rail.collapsed:
+            direction = rail.scroll_direction if not rail.follow_selection else 0
+            if not direction:
+                direction = -1 if rail.position + viewport / 2 < rail.extent / 2 else 1
+            self.prefetch_thumbnail_edge(rail, direction)
 
     def measure_thumbnail_rail_height(self, viewer, container):
         rail = getattr(self, "thumbnail_rail", None)
         if rail is None or rail.viewer != viewer:
             return
         height = container.getMeasuredHeight()
-        if rail.landscape:
+        if rail.wide_layout:
             rail.top, rail.height = 0, height
             return
         drawer_bottom = height - container.getPaddingBottom()
@@ -6862,7 +7212,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         if rail.flinging:
             if rail.scroller.computeScrollOffset():
-                self.move_thumbnail_rail(rail, rail.scroller.getCurrY())
+                target = rail.scroller.getCurrY() + rail.fling_offset
+                self.move_thumbnail_rail(rail, target, rail.scroller.getCurrVelocity())
+                rail.fling_offset += rail.position - target
                 rail.container.postInvalidateOnAnimation()
             if rail.scroller.isFinished():
                 rail.flinging = False
@@ -6883,7 +7235,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         canvas = param.args[0]
         scale = self.thumbnail_draw_scale(rail)
         viewport = rail.viewport
-        fade = min(viewport / 3.0, rail.status_height if rail.landscape else self.dp(THUMBNAIL_EDGE_FADE))
+        fade = min(viewport / 3.0, rail.status_height if rail.wide_layout else self.dp(THUMBNAIL_EDGE_FADE))
         alpha = round(rail.alpha * 255)
         saved = canvas.save()
         try:
@@ -6894,6 +7246,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 pivot_x, pivot_y = (x + rail.center, y) if horizontal else (x, y + rail.center)
                 canvas.scale(float(scale), float(scale), pivot_x, pivot_y)
             spacing, message_gap, chat_gap = thumbnail_gaps(rail.tile_width)
+            radius, inset = float(self.dp(7)), self.dp(1)
+            self.thumbnail_outline.setStrokeWidth(float(self.dp(2)))
             for index in self.thumbnail_visible_range(rail):
                 offset, item = rail.entries[index]
                 start = offset - rail.position
@@ -6914,7 +7268,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                                          float(thickness), float(thickness), self.thumbnail_paint)
                     continue
                 cell_x, cell_y = (x + start, y) if horizontal else (x, y + start)
-                radius = float(self.dp(7))
                 receiver = rail.cells.get(index)
                 loaded = receiver is not None and receiver.hasBitmapImage()
                 if not loaded:
@@ -6924,9 +7277,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 if receiver is not None:
                     receiver.setImageCoords(cell_x, cell_y, float(rail.tile_width), float(rail.tile_height))
                     receiver.draw(canvas)
-                    if loaded and same_thumbnail_item(item, rail.selected):
-                        inset = self.dp(1)
-                        self.thumbnail_outline.setStrokeWidth(float(self.dp(2)))
+                    if loaded and offset == rail.selected_offset:
                         canvas.drawRoundRect(cell_x + inset, cell_y + inset, cell_x + rail.tile_width - inset,
                                              cell_y + rail.tile_height - inset, radius - inset, radius - inset,
                                              self.thumbnail_outline)
@@ -7234,7 +7585,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                           if not caption_at_top and caption is not None and caption.getTag() is not None else 0)
         extension = min(self.dp(58), max(self.dp(28), container.getMeasuredHeight() // 10))
         extension = max(extension, caption_height + self.dp(12))
-        height = min(container.getMeasuredHeight(), footer.getMeasuredHeight() + extension)
+        # Use the collapsed height as the baseline, even after a full layout with the rail open.
+        base = footer.getMeasuredHeight() - self.bottom_rail_shadow_extension(viewer, container)
+        height = min(container.getMeasuredHeight(), base + extension)
         if height <= 0:
             return
         if shade.getScaleY() != 1.0:
@@ -7264,12 +7617,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 self.manage_shadow_background(panel, True)
         strip = self.album_strip.get(viewer)
         bottom, base = shade.getBottom(), shade.getHeight()
+        photo = self.option("photo_shadows") and self.photo_surface(viewer)
         top = bottom - base
+        if not photo:
+            top -= self.bottom_rail_shadow_extension(viewer, container)
         strip_top = None
         if strip is not None and strip.getVisibility() == 0 and strip.hasPhotos() and strip.getAlpha() > 0.01:
             strip_top = strip.getY() - self.dp(20)
             top = min(top, strip_top)
-        photo = self.option("photo_shadows") and self.photo_surface(viewer)
         alpha = float(self.action_bar.get(viewer).getAlpha())
         if photo:
             caption_top = self.visible_photo_caption_top(viewer)
@@ -7335,7 +7690,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             shade = self.make_header_shade(container, bar)
             self.photo_headers.append((self.weak_reference(viewer), shade))
 
-    def prepare_top_caption(self, viewer, container, enabled):
+    def prepare_top_caption(self, viewer, container, enabled, ui_scale=1.0):
         entry = self.top_caption(viewer)
         scroll, switcher = self.caption.get(viewer), self.caption_text.get(viewer)
         header, bar = self.header_title.get(viewer), self.action_bar.get(viewer)
@@ -7358,13 +7713,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             titles = tuple((line, round(line.getPaint().getTextSize())) for line in self.header_texts.get(header))
             entry = TopMediaCaption(viewer_ref, scroll, subtitle, switcher, shade,
                                     titles, subtitle.getDrawable().getTextSize())
-            for line, _ in titles:
-                line.setTextSize(16)
-            subtitle.setTextSize(jfloat(self.dp(12)))
             if scroll is not None:
                 scroll.setVerticalFadingEdgeEnabled(False)
                 entry.arrow = self.make_caption_arrow(container, viewer_ref)
             self.top_captions.append(entry)
+        if entry.text_scale != ui_scale:
+            entry.text_scale = ui_scale
+            for line, _ in entry.title_sizes:
+                line.setTextSize(round(16 * ui_scale))
+            entry.subtitle.setTextSize(jfloat(self.dp(12 * ui_scale)))
         self.update_caption_state(entry, self.caption_state_key(viewer, message))
         chat_key = message.currentAccount, message.getDialogId()
         if entry.chat_key != chat_key:
@@ -7608,6 +7965,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         for label, size in entry.title_sizes:
             label.setTextSizePx(size)
         entry.subtitle.setTextSize(jfloat(entry.subtitle_size))
+        if entry.subtitle_clamped:
+            self.header_title.get(viewer).updateOrientation()
         header_content = entry.header_content
         header_content.setPadding(entry.header_padding, header_content.getPaddingTop(),
                                   header_content.getPaddingRight(), header_content.getPaddingBottom())
@@ -7759,12 +8118,11 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 inset = max(0, width + container.getPaddingLeft() - rail.left - rail.tile_width)
                 reserved = visible + inset + self.dp(12)
         # CaptionTextView already supplies 16 dp of horizontal text padding.
-        landscape = container.getMeasuredWidth() > container.getMeasuredHeight()
-        if landscape:
-            gutter = landscape_gutter(self.dp, width)
-            seek_field = getattr(self, "video_seek_view", None)
-            seek = seek_field.get(viewer) if seek_field is not None else None
-            left = max(gutter, seek.getLayoutParams().leftMargin) if seek is not None else gutter
+        if wide_media_layout(self.dp, container.getMeasuredWidth(), container.getMeasuredHeight()):
+            scale = media_layout_scale(self.dp, container.getMeasuredWidth(), container.getMeasuredHeight())
+            gutter = landscape_gutter(self.dp, width, scale)
+            bar = self.action_bar.get(viewer)
+            left = self.scrubber_margins(viewer, bar, True, bar.getMeasuredWidth(), scale)[0] if bar is not None else gutter
             frame.leftMargin = max(0, left + self.dp(SCRUBBER_TRACK_INSET - 16))
             frame.rightMargin = max(reserved + gutter, width - frame.leftMargin - self.dp(560))
         else:
@@ -7844,9 +8202,16 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         entry = self.top_caption(viewer)
         if entry is None:
             return
+        content = entry.header_content
+        subtitle = entry.subtitle
+        if subtitle.getHeight() > 0 and content.getHeight() >= subtitle.getHeight():
+            bottom = subtitle.getBottom() + subtitle.getTranslationY()
+            excess = bottom - content.getHeight()
+            if excess > 0:
+                subtitle.setTranslationY(float(subtitle.getTranslationY() - excess))
+                entry.subtitle_clamped = True
         back = self.header_back.get(viewer)
         if back is not None and back.getHeight() > 0:
-            content = entry.header_content
             back_location, header_location = self.positions([0, 0]), self.positions([0, 0])
             back.getLocationInWindow(back_location)
             content.getLocationInWindow(header_location)
@@ -7934,7 +8299,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         viewer = self.control_outer.get(control)
         progress = float(param.args[0])
         self.position_collapsed_scrubber(viewer, control, progress)
-        self.refresh_fullscreen_button(viewer, progress)
+        self.fade_video_controls(viewer, progress)
 
     def position_collapsed_scrubber(self, viewer, control, progress=None):
         if control is None or not control.isSeekBarTransitionEnabled():
@@ -7986,8 +8351,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 tap_inset = album
             else:
                 lift, tap_inset = max(lift, album), max(tap_inset, album)
-        elif album and controls is not None and self.video_surface(viewer):
-            lift = max(lift, album)
         background = self.background.get(viewer)
         row = self.lookup_row(background)
         if row is not None:
@@ -8055,10 +8418,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         rail = getattr(self, "thumbnail_rail", None)
         if rail is not None and rail.viewer == viewer and rail.ready:
             if rail.bottom_docked and self.video_surface(viewer):
-                lift, icon_offset = self.thumbnail_bottom_handle_offsets(rail)
-                tuck = self.dp(THUMBNAIL_BOTTOM_HANDLE_LIFT) - lift + icon_offset
-                return (max(rail.safe_bottom, nav_inset or 0) + self.thumbnail_bottom_reservation(rail)
-                        + self.dp(THUMBNAIL_BOTTOM_HANDLE_HEIGHT) - tuck)
+                return (max(rail.safe_bottom, nav_inset or 0)
+                        + self.dp(THUMBNAIL_BOTTOM_HANDLE_HEIGHT) - self.dp(THUMBNAIL_BOTTOM_HANDLE_LIFT)
+                        + self.thumbnail_bottom_toolbar_lift(rail))
             return 0
         strip = self.album_strip.get(viewer)
         if (not self.option("album_thumbnails") or strip is None or strip.getParent() != container
@@ -8093,6 +8455,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
     def on_plugin_unload(self):
         if not hasattr(self, "hooks"):
             return
+        self.restore_library_menu()
         self.active = False
         self.opening_auto_rotation = None
         self.opening_landscape_controls = None
@@ -8172,7 +8535,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                 shade = shade_ref.get()
                 if shade is not None and shade.getParent() is not None:
                     shade.getParent().removeView(shade)
-            for ref, scale_x, scale_y in header_icons:
+            for ref, scale_x, scale_y, _ in header_icons:
                 icon = ref.get()
                 if icon is not None:
                     icon.setScaleX(scale_x)

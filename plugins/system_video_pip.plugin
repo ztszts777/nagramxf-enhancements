@@ -21,7 +21,6 @@ PLAY_PAUSE = 1
 BACK = 2
 FORWARD = 3
 STOP_AUDIO = 4
-BACKGROUND_AUDIO_ITEM = 65348
 AUTOPLAY_VIDEO_ITEM = 65349
 VIDEO_PLAY_CONTINUOUS, VIDEO_PLAY_LOOP, VIDEO_PLAY_STOP = range(3)
 BACKGROUND_AUDIO_BLUE = 0xFF62AFF5 - (1 << 32)
@@ -196,28 +195,17 @@ class SystemVideoPip(BasePlugin):
         self.application = application
         self.has_pip = application.getPackageManager().hasSystemFeature("android.software.picture_in_picture")
 
-        self.active = True
         self.android = jclass("org.telegram.messenger.AndroidUtilities")
         self.photo_viewer = jclass("org.telegram.ui.PhotoViewer")
         self.viewer_type = self.photo_viewer.getClass()
         self.launch = jclass("org.telegram.ui.LaunchActivity").getClass()
-        controller = jclass("org.telegram.messenger.pip.PipActivityController").getClass()
-        source_type = jclass("org.telegram.messenger.pip.PipSource").getClass()
-        handler = jclass("org.telegram.messenger.pip.PipActivityHandler").getClass()
         self.dialog_object = jclass("org.telegram.messenger.DialogObject")
         self.messages = jclass("org.telegram.messenger.MessagesController")
         self.user_object = jclass("org.telegram.messenger.UserObject")
         self.locale = jclass("org.telegram.messenger.LocaleController")
         self.saved_messages_title = jclass("org.telegram.messenger.R$string").SavedMessages
-        self.source_builder = jclass("org.telegram.messenger.pip.PipSource$Builder")
-        self.pip_action = jclass("org.telegram.messenger.pip.utils.PipActions")
-        self.pip_utils = jclass("org.telegram.messenger.pip.utils.PipUtils")
-        self.pip_params = jclass("android.app.PictureInPictureParams$Builder")
-        self.remote_actions = field(source_type, "remoteActions")
         self.array_list = jclass("java.util.ArrayList")
         self.pip_action_stack = []
-        self.action_interface = jclass("org.telegram.messenger.pip.activity.IPipActivityActionListener")
-        self.source = field(self.viewer_type, "pipSource")
         self.aspect = field(self.viewer_type, "aspectRatioFrameLayout")
         self.placeholder = field(self.viewer_type, "pipPlaceholderView")
         self.layout_params = field(self.viewer_type, "windowLayoutParams")
@@ -232,20 +220,6 @@ class SystemVideoPip(BasePlugin):
         self.inline = field(self.viewer_type, "isInline")
         self.edit_mode = field(self.viewer_type, "currentEditMode")
         self.embedded = field(self.viewer_type, "isEmbedVideo")
-        self.maximum = field(controller, "maxPrioritySource")
-        self.session = field(controller, "mediaSession")
-        self.connector = field(controller, "mediaSessionConnector")
-        connector_path = "com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector"
-        connector_type = jclass(connector_path)
-        self.metadata_provider = jclass(connector_path + "$MediaMetadataProvider")
-        self.custom_action = jclass(connector_path + "$CustomActionProvider")
-        self.custom_actions = jarray(self.custom_action)
-        self.connector_provider = field(connector_type.getClass(), "mediaMetadataProvider")
-        self.connector_actions = field(connector_type.getClass(), "customActionProviders")
-        self.action_builder = jclass("android.support.v4.media.session.PlaybackStateCompat$CustomAction$Builder")
-        self.handler_internal = field(handler, "isInPictureInPictureModeInternal")
-        self.handler_activity = field(handler, "activity")
-        self.start_enter = method(handler, "dispatchStartEnterPip", 0)
         self.object_args = jarray(jclass("java.lang.Object"))
         self.no_args = self.object_args([])
         self.java_boolean = jclass("java.lang.Boolean")
@@ -287,6 +261,26 @@ class SystemVideoPip(BasePlugin):
         self.manager.cancel(LEGACY_NOTIFICATION_ID)
         self.notifications = jclass("org.telegram.messenger.NotificationsController")
         self.toast = jclass("android.widget.Toast")
+        if any(member.getName() == "ensurePipSession" for member in self.viewer_type.getDeclaredMethods()):
+            self.modern_pip = field(self.viewer_type, "pipSession")
+            self.ensure_modern_pip = method(self.viewer_type, "ensurePipSession", 0)
+            self.pip_coordinator = jclass("org.telegram.utils.pip.PipCoordinator")
+            self.pip_environment = jclass("org.telegram.utils.pip.PipEnvironment")
+            self.modern_host = field(self.pip_coordinator.getClass(), "systemHost")
+            host = self.modern_host.getType()
+            self.host_activity = field(host, "activity")
+            self.host_active = field(host, "active")
+            self.host_params = method(host, "buildParams", 1)
+            self.host_enter = method(host, "startEnter", 1)
+            self.host_exit = method(host, "exitToApp", 0)
+            self.host_release_session = method(host, "releaseMediaSession", 0)
+            self.bind(host, "findCandidate", 0, after=self.filter_modern_pip_candidate)
+            self.bind(host, "updateMediaSession", 1, before=self.before_modern_pip_media_session)
+            self.bind(self.launch, "onUserLeaveHint", 0, before=self.before_modern_activity_leave)
+        else:
+            self.modern_pip = None
+            self.bind_legacy_pip()
+        self.action_builder = jclass("android.support.v4.media.session.PlaybackStateCompat$CustomAction$Builder")
         self.bind_background_audio()
         self.prepare_video = method(self.viewer_type, "preparePlayer", 7)
         self.hooks.append(self.hook_method(self.prepare_video, before=self.before_background_return,
@@ -303,6 +297,33 @@ class SystemVideoPip(BasePlugin):
         self.bind(self.viewer_type, "closePhoto", 2, before=self.remember_background_playback)
         self.bind(self.viewer_type, "releasePlayer", 1, before=self.before_viewer_release)
         self.bind(self.viewer_type, "setImageIndex", 4, after=self.after_background_index)
+        self.active = True
+        run_on_ui_thread(self.refresh_features)
+
+    def bind_legacy_pip(self):
+        controller = jclass("org.telegram.messenger.pip.PipActivityController").getClass()
+        source_type = jclass("org.telegram.messenger.pip.PipSource").getClass()
+        handler = jclass("org.telegram.messenger.pip.PipActivityHandler").getClass()
+        self.source_builder = jclass("org.telegram.messenger.pip.PipSource$Builder")
+        self.pip_action = jclass("org.telegram.messenger.pip.utils.PipActions")
+        self.pip_utils = jclass("org.telegram.messenger.pip.utils.PipUtils")
+        self.pip_params = jclass("android.app.PictureInPictureParams$Builder")
+        self.remote_actions = field(source_type, "remoteActions")
+        self.action_interface = jclass("org.telegram.messenger.pip.activity.IPipActivityActionListener")
+        self.source = field(self.viewer_type, "pipSource")
+        self.maximum = field(controller, "maxPrioritySource")
+        self.session = field(controller, "mediaSession")
+        self.connector = field(controller, "mediaSessionConnector")
+        connector_path = "com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector"
+        connector_type = jclass(connector_path)
+        self.metadata_provider = jclass(connector_path + "$MediaMetadataProvider")
+        self.custom_action = jclass(connector_path + "$CustomActionProvider")
+        self.custom_actions = jarray(self.custom_action)
+        self.connector_provider = field(connector_type.getClass(), "mediaMetadataProvider")
+        self.connector_actions = field(connector_type.getClass(), "customActionProviders")
+        self.handler_internal = field(handler, "isInPictureInPictureModeInternal")
+        self.handler_activity = field(handler, "activity")
+        self.start_enter = method(handler, "dispatchStartEnterPip", 0)
         self.bind(self.viewer_type, "pipIsAvailable", 0, after=self.retain_paused_card)
         self.hooks.append(self.hook_method(self.start_enter, before=self.before_start_enter))
         for name in ("pipHidePrimaryWindowView", "pipShowPrimaryWindowView"):
@@ -318,8 +339,6 @@ class SystemVideoPip(BasePlugin):
             self.stash_source = field(pip_state, "source")
             for name in ("onPipStashStart", "onPipStashEnd"):
                 self.bind(pip_state, name, 0, before=self.before_stash_playback)
-
-        run_on_ui_thread(self.refresh_features)
 
     def bind(self, owner, name, arity, **callbacks):
         self.hooks.append(self.hook_method(method(owner, name, arity), **callbacks))
@@ -339,7 +358,7 @@ class SystemVideoPip(BasePlugin):
             for _, row_ref in entries:
                 row = row_ref.get()
                 if row is not None:
-                    row.setText(label)
+                    row.getTextView().setText(label)
         modes, self.playback_mode_items = getattr(self, "playback_mode_items", []), []
         for entry in modes:
             self.restore_playback_mode_item(entry)
@@ -389,11 +408,12 @@ class SystemVideoPip(BasePlugin):
                     self.sync_viewer(viewer)
                 else:
                     self.update_background_item(viewer)
-                source = self.source.get(viewer)
-                if refresh_card and source is not None:
-                    source.invalidateAvailability()
-                    if self.maximum.get(source.controller) == source:
-                        self.pip_utils.applyPictureInPictureParams(source.controller.activity, source)
+                if refresh_card:
+                    if self.modern_pip is None:
+                        source = self.source.get(viewer)
+                        if source is not None:
+                            source.invalidateAvailability()
+                    self.refresh_auto_pip(viewer)
 
     def ordinary_video(self, viewer, *, allow_finishing=False):
         if self.embedded.getBoolean(viewer) or self.inline.getBoolean(viewer) or self.edit_mode.getInt(viewer):
@@ -689,22 +709,35 @@ class SystemVideoPip(BasePlugin):
                 row.setVisibility(0 if show else 8)
                 if show:
                     self.place_video_item_by_loop(viewer, row, below=True)
-                    self.style_background_item(row, self.background_armed(viewer))
+                    enabled = self.background_armed(viewer)
+                    if row.isChecked() != enabled:
+                        row.setChecked(enabled)
                 return
         if not show:
             return
-        row = menu.addSubItem(BACKGROUND_AUDIO_ITEM, self.headphone_icon, "后台听视频")
+        provider = jclass("org.telegram.ui.Stories.DarkThemeResourceProvider")()
+        row = jclass("org.telegram.ui.Cells.TextCheckCell")(menu.getContext(), provider)
+        theme = jclass("org.telegram.ui.ActionBar.Theme")
+        row.setHeight(48)
+        row.setIcon(self.headphone_icon)
+        row.setTextAndCheck("后台听视频", self.background_armed(viewer), False)
+        row.setDrawCheckRipple(False)
+        row.setBackground(theme.createRadSelectorDrawable(0x0FFFFFFF, 0, 0))
+        # TextCheckCell and ActionBarMenuSubItem use different native icon and label insets.
+        icon = row.getChildAt(row.getChildCount() - 1)
+        icon_params = icon.getLayoutParams()
+        icon_params.leftMargin = icon_params.rightMargin = self.android.dp(18)
+        icon.setColorFilter(-1)
+        label_params = row.getChildAt(0).getLayoutParams()
+        if (icon_params.gravity & 7) == 5:
+            label_params.rightMargin = self.android.dp(61)
+        else:
+            label_params.leftMargin = self.android.dp(61)
+        menu.addSubItem(row, -1, self.android.dp(48))
         self.place_video_item_by_loop(viewer, row, below=True)
-        self.style_background_item(row, self.background_armed(viewer))
-        row.setSelectorColor(0x0FFFFFFF)
-        viewer_ref = self.weak(viewer)
-
-        def listen(view):
-            menu.closeSubMenu()
-            self.toggle_background(viewer_ref.get())
-
-        row.setOnClickListener(OnClickListener(listen))
-        self.background_items.append((self.weak(menu), self.weak(row)))
+        viewer_ref, row_ref = self.weak(viewer), self.weak(row)
+        row.setOnClickListener(OnClickListener(lambda _: self.toggle_background(viewer_ref.get(), row_ref.get())))
+        self.background_items.append((self.weak(menu), row_ref))
 
     def place_video_item_by_loop(self, viewer, row, *, below):
         loop = self.loop_item.get(viewer)
@@ -915,7 +948,7 @@ class SystemVideoPip(BasePlugin):
         message = viewer.getCurrentMessageObject()
         return message is not None and message_key(message) == choice[1]
 
-    def toggle_background(self, viewer):
+    def toggle_background(self, viewer, row=None):
         if (viewer is None or not self.active or not self.option("background_audio")
                 or not viewer.isVisible() or not self.ordinary_video(viewer)):
             return
@@ -926,10 +959,23 @@ class SystemVideoPip(BasePlugin):
         enabled = not self.background_chat_enabled(message)
         self.set_setting(key, enabled)
         self.background_chats[key] = enabled
+        if row is not None:
+            row.setChecked(enabled)
         if not enabled and self.current_background() is not None:
             self.stop_background()
-        self.sync_background_choice(viewer)
-        self.update_background_item(viewer)
+        self.sync_background_choice(viewer, refresh_pip=row is None)
+        if row is None:
+            self.update_background_item(viewer)
+        else:
+            # Commit the choice now; native PiP parameters can follow the switch's first frame.
+            viewer_ref = self.weak(viewer)
+
+            def refresh():
+                current = viewer_ref.get()
+                if self.active and current is not None and current.isVisible():
+                    self.refresh_auto_pip(current)
+
+            run_on_ui_thread(refresh, 24)
 
     @staticmethod
     def background_chat_key(message):
@@ -941,7 +987,7 @@ class SystemVideoPip(BasePlugin):
             self.background_chats[key] = bool(self.get_setting(key, False))
         return self.background_chats[key]
 
-    def sync_background_choice(self, viewer):
+    def sync_background_choice(self, viewer, *, refresh_pip=True):
         message = viewer.getCurrentMessageObject()
         if (self.option("background_audio") and message is not None and self.background_chat_enabled(message)
                 and message.isVideo() and message.getDocument() is not None and self.ordinary_video(viewer)):
@@ -950,11 +996,17 @@ class SystemVideoPip(BasePlugin):
             if saved is None or saved[0].get() != viewer or saved[1] != key:
                 self.clear_pause_state(viewer)
                 self.background_choice = (self.weak(viewer), key)
-                self.refresh_auto_pip(viewer)
+                if refresh_pip:
+                    self.refresh_auto_pip(viewer)
         else:
-            self.clear_background_choice(viewer)
+            self.clear_background_choice(viewer, refresh_pip=refresh_pip)
 
     def refresh_auto_pip(self, viewer):
+        if self.modern_pip is not None:
+            session = self.modern_pip.get(viewer)
+            if session is not None:
+                session.invalidate()
+            return
         source = self.source.get(viewer)
         if source is not None and self.maximum.get(source.controller) == source:
             self.pip_utils.applyPictureInPictureParams(source.controller.activity, source)
@@ -1012,6 +1064,9 @@ class SystemVideoPip(BasePlugin):
         if self.active and self.background_armed(viewer):
             self.start_background(viewer, close_viewer=False)
         self.clear_background_choice(viewer, refresh_pip=False)
+        if (self.modern_pip is not None and self.card is not None
+                and self.card.source.delegate == viewer):
+            self.drop_card()
 
     def start_background(self, viewer, *, pip_closed=False, resume=None, close_viewer=True):
         if (viewer is None or not self.active or not self.option("background_audio")
@@ -1209,8 +1264,14 @@ class SystemVideoPip(BasePlugin):
             card.shared_confirmation = None
             try:
                 card.clear_native_publication()
-                self.suppress_pip_session(card.source.controller)
                 card.shared_verified = service
+                if isinstance(card.source, ViewerPlaybackSource):
+                    host = self.modern_host.get(self.pip_coordinator.getInstance())
+                    session = self.modern_pip.get(card.source.delegate)
+                    if session is not None and self.host_active.get(host) == session:
+                        self.host_release_session.invoke(host, self.no_args)
+                else:
+                    self.suppress_pip_session(card.source.controller)
             except Exception as error:
                 self.log(f"Could not retire the native video session: {type(error).__name__}: {error}")
         elif retries:
@@ -1251,7 +1312,8 @@ class SystemVideoPip(BasePlugin):
             return
         self.visual_owner = None
         card.clear_native_publication()
-        self.suppress_pip_session(card.source.controller)
+        if not isinstance(card.source, ViewerPlaybackSource):
+            self.suppress_pip_session(card.source.controller)
         player = card.source.getPlayer()
         if player is not None and is_playing(player):
             player.pause()
@@ -1479,6 +1541,10 @@ class SystemVideoPip(BasePlugin):
             return
         card = self.current_visual()
         if card is not None:
+            if (isinstance(card.source, ViewerPlaybackSource) and intent is not None
+                    and card.dispatch_session_action(intent.getAction())):
+                param.setResult(self.java_integer(2))
+                return
             if not self.publish_shared_visual(card, service):
                 self.publish_native_visual(card)
             param.setResult(self.java_integer(2))
@@ -1566,6 +1632,16 @@ class SystemVideoPip(BasePlugin):
         self.update_autoplay_item(viewer)
         if self.background is not None and viewer.getVideoPlayer() == self.background.player:
             return
+        if self.modern_pip is not None:
+            source = self.card.source if self.card is not None else None
+            owns_card = source is not None and source.delegate == viewer
+            if not (self.option("media_controls") and self.ordinary_video(viewer)):
+                if owns_card:
+                    self.drop_card()
+                return
+            if owns_card or is_playing(viewer.getVideoPlayer().player):
+                self.sync_card(source if owns_card else ViewerPlaybackSource(viewer))
+            return
         if (not (self.option("system_pip") or self.option("media_controls"))
                 or not self.eligible(viewer)):
             if self.card is not None and self.card.source.delegate == viewer:
@@ -1575,9 +1651,36 @@ class SystemVideoPip(BasePlugin):
         if source is not None and self.maximum.get(source.controller) == source:
             self.sync_card(source)
 
+    def filter_modern_pip_candidate(self, param):
+        viewer = self.background_choice[0].get() if self.background_choice is not None else None
+        candidate = param.getResult()
+        if (self.active and viewer is not None and candidate is not None
+                and self.background_armed(viewer) and self.modern_pip.get(viewer) == candidate):
+            param.setResult(None)
+
+    def before_modern_activity_leave(self, param):
+        viewer = self.background_choice[0].get() if self.background_choice is not None else None
+        if (self.active and viewer is not None and self.background_armed(viewer)
+                and viewer.getParentActivity() == param.thisObject
+                and not param.thisObject.isInPictureInPictureMode()):
+            self.start_background(viewer)
+
+    def before_modern_pip_media_session(self, param):
+        card = self.current_visual()
+        session = param.args[0]
+        if (session is not None and card is not None and card.shared_verified is not None
+                and isinstance(card.source, ViewerPlaybackSource)
+                and self.modern_pip.get(card.source.delegate) == session):
+            self.host_release_session.invoke(param.thisObject, self.no_args)
+            param.setResult(None)
+
     def before_switch_to_pip(self, param):
         viewer = param.thisObject
         if not self.active or not self.option("system_pip") or not self.eligible(viewer):
+            return
+        if self.modern_pip is not None:
+            if self.enter_modern_pip(viewer):
+                param.setResult(None)
             return
         param.setResult(None)
         activity = viewer.getParentActivity()
@@ -1586,6 +1689,30 @@ class SystemVideoPip(BasePlugin):
             return
         if not self.enter(viewer):
             self.toast.makeText(activity, "系统小窗暂不可用，请在视频开始播放后重试", 0).show()
+
+    def enter_modern_pip(self, viewer):
+        activity = viewer.getParentActivity()
+        if activity.isInPictureInPictureMode():
+            return True
+        host = self.modern_host.get(self.pip_coordinator.getInstance())
+        if (self.host_activity.get(host) != activity or self.host_active.get(host) is not None
+                or not self.pip_environment.canUseSystemPip(activity)):
+            return False
+        self.ensure_modern_pip.invoke(viewer, self.no_args)
+        session = self.modern_pip.get(viewer)
+        if session is None or not session.isAlive():
+            return False
+        # The release shrinks the unused enterNow wrapper. Reuse its native state transitions.
+        args = self.object_args([session])
+        params = self.host_params.invoke(host, args)
+        self.host_enter.invoke(host, args)
+        try:
+            if activity.enterPictureInPictureMode(params):
+                return True
+        except Exception as error:
+            self.log(f"System PiP request failed ({type(error).__name__})")
+        self.host_exit.invoke(host, self.no_args)
+        return False
 
     def enter(self, viewer):
         activity = viewer.getParentActivity()
@@ -1630,7 +1757,7 @@ class SystemVideoPip(BasePlugin):
             if activity is not None and not activity.isInPictureInPictureMode():
                 self.start_background(viewer)
             return
-        if self.active and self.option("system_pip") and self.eligible(viewer):
+        if self.modern_pip is None and self.active and self.option("system_pip") and self.eligible(viewer):
             # Normal system entry on Home is driven by the host's PipActivityHandler.
             param.setResult(None)
             if self.sdk < 31 and is_playing(viewer.getVideoPlayer().player):
@@ -1887,6 +2014,15 @@ class BackgroundAudio:
         plugin.publish_music_notification(service, notification.build())
 
 
+class ViewerPlaybackSource:
+    def __init__(self, viewer):
+        self.delegate = viewer
+
+    def getPlayer(self):
+        player = self.delegate.getVideoPlayer()
+        return player.player if player is not None else None
+
+
 class PlaybackCard:
     def __init__(self, plugin, source):
         self.plugin = plugin
@@ -1905,12 +2041,22 @@ class PlaybackCard:
         self.remote = None
         self.remote_playing = None
         self.listener = None
-        activity = source.controller.activity
+        modern = isinstance(source, ViewerPlaybackSource)
+        activity = source.delegate.getParentActivity() if modern else source.controller.activity
         intent = plugin.intent(activity, plugin.launch)
         intent.setAction("android.intent.action.MAIN")
         intent.addFlags(0x30000000)  # NEW_TASK | SINGLE_TOP
         self.open_player = plugin.pending_intent.getActivity(activity, PENDING_REQUEST, intent,
                                                             0x0C000000)
+        if modern:
+            self.pending = {
+                code: plugin.pending_intent.getService(
+                    activity, PENDING_REQUEST + code,
+                    plugin.intent(activity, plugin.music_service).setAction(self.tag + str(code)),
+                    0x0C000000)
+                for code in (BACK, PLAY_PAUSE, FORWARD)
+            }
+            return
         card = self
 
         class Listener(dynamic_proxy(plugin.action_interface)):
@@ -1955,7 +2101,7 @@ class PlaybackCard:
             self.publish_state(service, player, position)
 
     def dispatch_session_action(self, name):
-        for code, _, _ in self.plugin.seek_actions:
+        for code in (BACK, PLAY_PAUSE, FORWARD):
             if name == self.tag + str(code):
                 self.on_action(code)
                 return True
@@ -1971,7 +2117,8 @@ class PlaybackCard:
         plugin = self.plugin
         player = self.source.getPlayer()
         return (plugin.active and plugin.card is self and player is not None
-                and plugin.eligible(self.source.delegate) and self.media_details(player)[0] == key)
+                and (plugin.ordinary_video(self.source.delegate) if isinstance(self.source, ViewerPlaybackSource)
+                     else plugin.eligible(self.source.delegate)) and self.media_details(player)[0] == key)
 
     def read_thumbnail(self, viewer):
         try:
@@ -2048,11 +2195,16 @@ class PlaybackCard:
                                           self.cover, self.open_player, playing, compact=(0, 1) if system_button else (0, 1, 2))
         for index, (code, label, resource) in enumerate(plugin.transport_buttons(playing)):
             if not system_button or code != PLAY_PAUSE:
-                notification.addAction(resource, label, self.remote.get(index).getActionIntent())
+                action = self.remote.get(index)
+                if not isinstance(self.source, ViewerPlaybackSource):
+                    action = action.getActionIntent()
+                notification.addAction(resource, label, action)
         return notification.build()
 
     def publish_native(self):
         plugin = self.plugin
+        if isinstance(self.source, ViewerPlaybackSource):
+            return
         controller = self.source.controller
         session = plugin.session.get(controller)
         player = self.source.getPlayer()
@@ -2146,14 +2298,18 @@ class PlaybackCard:
         duration = player.getDuration()
         signature = (key, title, artist, playing, duration, self.cover is not None)
         if self.remote is None or self.remote_playing != playing:
-            activity = self.source.controller.activity
             actions = plugin.array_list()
+            modern = isinstance(self.source, ViewerPlaybackSource)
             for code, label, resource in plugin.transport_buttons(playing):
-                icon = plugin.icon.createWithResource(activity, resource)
-                actions.add(plugin.pip_action.create(activity, self.tag, code, label, label, icon))
+                if modern:
+                    actions.add(self.pending[code])
+                else:
+                    activity = self.source.controller.activity
+                    icon = plugin.icon.createWithResource(activity, resource)
+                    actions.add(plugin.pip_action.create(activity, self.tag, code, label, label, icon))
             self.remote = actions
             self.remote_playing = playing
-            if plugin.option("system_pip"):
+            if not modern and plugin.option("system_pip"):
                 plugin.pip_utils.applyPictureInPictureParams(activity, self.source)
         self.last_publication = signature
         plugin.update_visual_card(self, playing)

@@ -2,12 +2,12 @@
 
 ## 版本要求 {#requirements}
 
-- 需要带插件引擎的 **NagramXF 12.10.1 或更新版本**。插件入口在「N-设置 → 插件」。
-- 已通过 Python 回归测试，并核对了 NagramXF **12.10.1.1251**（构建 `30dcd6c`，`arm64-v8a`）的客户端接口。v1.7.0 设置页滚动修复已通过真机验证。[已核验的客户端版本](https://github.com/Keeperorowner/NagramXF/releases/tag/1251)
+- v1.8.0 需要带插件引擎的 **NagramXF 13.2.2 或更新版本**。APK 接口使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）核验。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
+- NagramXF 12.10.1 用户可继续用 [v1.7.1 公开版](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)。
 
 ## 安装插件 {#install}
 
-1. 从 GitHub Releases [下载 `nagramxf_media_suite.plugin`](https://github.com/ztszts777/nagramxf-enhancements/releases/latest/download/nagramxf_media_suite.plugin)。
+1. 使用随附的 `.plugin` 文件，或到 [GitHub Releases](https://github.com/ztszts777/nagramxf-enhancements/releases) 选择适配版本。
 2. 在 NagramXF 打开「N-设置 → 插件」，确认插件引擎已启用。
 3. 点击「＋」导入文件，启用「NagramXF Enhancements」。
 4. 打开插件设置，按需调整[功能](/zh-cn/features)。

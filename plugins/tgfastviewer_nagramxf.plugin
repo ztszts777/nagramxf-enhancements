@@ -535,6 +535,7 @@ class WindowLoad:
     def prefetch(self, index=None, direction=None):
         p = self.plugin
         fields = p.fields
+        from_sidebar = direction is not None
         if (not p.enabled or p.gallery is not self or self.page is not None or not p.active(self)
                 or fields["needSearchImageInArr"].getBoolean(self.viewer)):
             return
@@ -554,7 +555,7 @@ class WindowLoad:
             return
 
         boundary = self.cursors[direction]
-        page = MediaPage(direction, boundary, p.page_index)
+        page = MediaPage(direction, boundary, p.page_index, sidebar=from_sidebar)
         p.page_index -= 1
         self.page = page
         try:
@@ -652,6 +653,9 @@ class WindowLoad:
                     p.box_int(index), p.box_bool(True), p.box_bool(False), p.box_bool(True),
                 ])
                 p.bridge.invokeOriginalMethod(p.set_index, self.viewer, args)
+                changed = getattr(p, "on_sidebar_page", None)
+                if changed is not None:
+                    changed(self.viewer)
                 p.logcat.i(TAG, f"Added {len(additions)} {page.direction} media items")
         except Exception as error:
             self.fail_page(page, type(error).__name__)
@@ -661,7 +665,13 @@ class WindowLoad:
     def finish_page(self, page):
         self.page = None
         self.cursors[page.direction] = page.next_cursor
-        run_on_ui_thread(self.prefetch, 150)
+        run_on_ui_thread(lambda: self.continue_page(page), 150)
+
+    def continue_page(self, page):
+        callback = getattr(self.plugin, "on_sidebar_continue", None)
+        if page.sidebar and callback is not None and self.plugin.gallery is self:
+            callback(self.viewer, page.direction)
+        self.prefetch()
 
     def page_timeout(self, page):
         if self.page is page:
@@ -682,7 +692,7 @@ class WindowLoad:
         self.plugin.logcat.w(TAG, f"Could not load {page.direction} media page ({reason})")
         if self.retried.get(page.direction) != page.boundary:
             self.retried[page.direction] = page.boundary
-            run_on_ui_thread(self.prefetch, 1500)
+            run_on_ui_thread(lambda: self.continue_page(page), 1500)
 
     def timeout(self):
         if self.take_pending():
@@ -703,8 +713,9 @@ class WindowLoad:
 
 
 class MediaPage:
-    def __init__(self, direction, boundary, request_index):
+    def __init__(self, direction, boundary, request_index, *, sidebar=False):
         self.direction = direction
+        self.sidebar = sidebar
         self.boundary = boundary
         self.request_index = request_index
         self.next_cursor = boundary

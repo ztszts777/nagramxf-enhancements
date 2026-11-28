@@ -2,7 +2,7 @@
 
 ## Why is the Plugins menu missing? {#plugins-menu}
 
-Make sure you are using a NagramXF build with the plugin engine. The suite requires NagramXF 12.10.1 or newer. Follow the [installation guide](/installation) for the tested build and setup steps.
+Make sure you are using a NagramXF build with the plugin engine. v1.8.0 requires NagramXF 13.2.2 or newer. The [installation guide](/installation) lists the tested build and the older release.
 
 ## Why do I see duplicate controls? {#duplicate-controls}
 
@@ -10,7 +10,7 @@ Check the list of enabled plugins for older standalone versions with the same fe
 
 ## Why is a message missing in the media viewer? {#filters}
 
-Open the chat’s AyuGram settings and check which filter rules are active for that chat. When **Apply AyuGram filters** is enabled, fullscreen browsing and the shared media grid use those rules as well.
+Open the chat’s AyuGram settings and check which filter rules are active for that chat. When **AyuGram filter enhancements** is enabled, the viewer and shared media use those rules. Deleted items with missing local media are also skipped.
 
 ## Where is the thumbnail strip? {#thumbnails}
 
@@ -22,7 +22,7 @@ Allow picture-in-picture for NagramXF in Android settings, then verify that **Sy
 
 ## Can I change the seek gesture and rotation behavior? {#gestures}
 
-Set the double-tap seek interval in NagramXF. Use the plugin’s **Fullscreen and rotation** settings to control whether wide videos rotate on entry and whether switching to another media item can rotate the viewer.
+Set the double-tap seek interval in NagramXF. Use **Photo and video viewer → Fullscreen and rotation** in the plugin to control rotation when opening or switching media.
 
 ## What should I include in a bug report? {#report}
 

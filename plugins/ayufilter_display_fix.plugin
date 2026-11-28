@@ -105,6 +105,7 @@ class AyuFilterDisplayFix(BasePlugin):
         self.pin_projections = {}
         self.cache = OrderedDict()
         self.preview_rules_pending = None
+        self.filter_refresh_pending = False
         self.queued = OrderedDict()
         self.running = {}
         self.preview_drain_pending = False
@@ -324,9 +325,10 @@ class AyuFilterDisplayFix(BasePlugin):
         param.setResult(self.java_boolean(False))
 
     def remember_media_ref(self, references, value):
+        if any(ref.get() == value for ref in references):
+            return
         references[:] = [ref for ref in references if ref.get() is not None]
-        if not any(ref.get() == value for ref in references):
-            references.append(self.weak(value))
+        references.append(self.weak(value))
 
     def uses_compact_grid(self, layout, data):
         if self.has_suppressed_media(data):
@@ -366,7 +368,7 @@ class AyuFilterDisplayFix(BasePlugin):
             param.setResult(self.integer(count))
 
     def check_existing_media(self, layout, kind, data):
-        if layout.getParent() is None or any(ref.get() == data for ref in self.checked_media_data):
+        if any(ref.get() == data for ref in self.checked_media_data) or layout.getParent() is None:
             return
         self.remember_media_ref(self.checked_media_data, data)
 
@@ -1295,8 +1297,12 @@ class AyuFilterDisplayFix(BasePlugin):
     def after_filter_change(self, param, refresh_previews=True):
         if refresh_previews:
             self.queue_preview_rule_refresh(rebind=True)
+        if self.filter_refresh_pending:
+            return
+        self.filter_refresh_pending = True
 
         def refresh():
+            self.filter_refresh_pending = False
             if not self.active:
                 return
             self.pin_projections.clear()

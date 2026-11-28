@@ -25,6 +25,9 @@ sheet_builder = ui + "ActionBar/BottomSheet$Builder;"
 theme_provider = ui + "ActionBar/Theme$ResourcesProvider;"
 slide_choose = ui + "Components/SlideChooseView;"
 slide_callback = ui + "Components/SlideChooseView$Callback;"
+uitem = ui + "Components/UItem;"
+utility_callback = msg + "Utilities$Callback;"
+utility_callback_return = msg + "Utilities$CallbackReturn;"
 timer_button = ui + "Stories/recorder/ButtonWithCounterView;"
 events = msg + "NotificationCenter;"
 obj_array = "[Ljava/lang/Object;"
@@ -309,6 +312,21 @@ expected = {
     ui + "Components/LayoutHelper;": {
         ("createLinear", "(IIIIIII)Landroid/widget/LinearLayout$LayoutParams;"),
     },
+    uitem: {
+        ("asBlackHeader", f"(Ljava/lang/CharSequence;){uitem}"),
+        ("setId", f"(I){uitem}"),
+        ("asSlideView", f"([Ljava/lang/String;I{utility_callback}){uitem}"),
+        ("asIntSlideView", f"(IIII{utility_callback_return}{utility_callback}){uitem}"),
+        ("intValue", "I"),
+        ("asCheck", f"(ILjava/lang/CharSequence;Ljava/lang/CharSequence;Z){uitem}"),
+        ("setChecked", f"(Z){uitem}"),
+    },
+    "Ltw/nekomimi/nekogram/NekoConfig;": {
+        ("disableNumberRounding", "Ltw/nekomimi/nekogram/config/ConfigItem;"),
+    },
+    "Ltw/nekomimi/nekogram/config/ConfigItem;": {("Bool", "()Z"), ("toggleConfigBool", "()Z")},
+    utility_callback: {("run", "(Ljava/lang/Object;)V")},
+    utility_callback_return: {("run", "(Ljava/lang/Object;)Ljava/lang/Object;")},
     ui + "Cells/TextSettingsCell;": {
         ("<init>", f"(Landroid/content/Context;{theme_provider})V"),
         ("setTextAndValue", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Z)V"),
@@ -366,6 +384,8 @@ expected = {
     tl + "Message;": {("id", "I"), ("date", "I"), ("dialog_id", "J"), ("grouped_id", "J"),
                       ("edit_date", "I"), ("hide", "Z")},
 }
+expected[msg + "browser/Browser;"] = {("openUrlInSystemBrowser", "(Landroid/content/Context;Ljava/lang/String;)V")}
+expected[msg + "R$drawable;"].add(("msg_link", "I"))
 expected[ui + "LaunchActivity;"] = {("getPipController", f"(){pip_controller}"), ("onPause", "()V"), ("onResume", "()V"),
                                    ("switchToAccount", "(IZ)V"),
                                    ("handleIntentInternal", f"(Landroid/content/Intent;ZZZ{msg}browser/Browser$Progress;ZZ)Z"),
@@ -603,7 +623,6 @@ expected[chat].update({("onResume", "()V"), ("onPause", "()V"), ("onFragmentDest
 expected[msg_obj].add(("getGroupId", "()J"))
 expected["Landroidx/core/widget/NestedScrollView;"] = {("<init>", "(Landroid/content/Context;)V")}
 expected[ui + "Components/QuoteSpan$QuoteStyleSpan;"] = set()
-expected[msg + "CodeHighlighting$Span;"] = set()
 expected["Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"] = {("onMeasure", "(II)V")}
 expected[receiver].add(("getBitmap", "()Landroid/graphics/Bitmap;"))
 expected[player].add(("onVideoSizeChanged", "(Lcom/google/android/exoplayer2/video/VideoSize;)V"))
@@ -785,6 +804,7 @@ expected[ui + "Cells/ChatMessageCell;"].update({
     ("getCurrentPosition", f"(){msg}MessageObject$GroupedMessagePosition;"),
     ("sideButtonVisible", "Z"), ("hideSideButtonByQuickShare", "Z"),
     ("getSideButtonStartX", "()F"), ("getSideButtonStartY", "()F"),
+    ("isInsideBackground", "(FF)Z"),
     ("applyServiceShaderMatrix", "()V"), ("getThemedPaint", "(Ljava/lang/String;)Landroid/graphics/Paint;"),
     ("hasGradientService", "()Z"),
     ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"), ("getEventX", "(Landroid/view/MotionEvent;)F"),
@@ -820,29 +840,115 @@ expected[blur_color + "impl/BlurredBackgroundProviderImpl;"] = {
     ("bottomPanelChatActivity", f"({ui}ActionBar/Theme$ResourcesProvider;){blur_color}BlurredBackgroundProvider;")}
 expected[msg + "R$drawable;"].add(("msg_message", "I"))
 
-flavor = next(path for path in base.glob("NagramXF*plugin-arm64*") if path.is_dir())
-found = {}
-for dex in flavor.glob("classes*.dex"):
-    with subprocess.Popen([str(dump), str(dex)], stdout=subprocess.PIPE) as process:
-        current = None
-        name = None
-        for line in process.stdout:
-            if line.startswith(b"  Class descriptor"):
-                descriptor = line.split(b"'")[1].decode()
-                current = found.setdefault(descriptor, set()) if descriptor in expected else None
-                name = None
-            elif current is not None:
-                if line.startswith(b"      name "):
-                    name = line.split(b"'")[1].decode()
-                elif line.startswith(b"      type ") and name:
-                    current.add((name, line.split(b"'")[1].decode()))
+chat_cell = ui + "Cells/ChatMessageCell;"
+document_cell = ui + "Cells/SharedDocumentCell;"
+shared_layout = ui + "Components/SharedMediaLayout;"
+shared_data = shared_layout.removesuffix(";") + "$SharedMediaData;"
+static_layout = "Landroid/text/StaticLayout;"
+expected[chat_cell].update({
+    ("buttonY", "I"), ("docTitleLayout", static_layout), ("docTitleOffsetX", "I"),
+    ("documentAttachType", "I"), ("isCheckBoxVisible", "()Z"),
+    ("setMessageContent", f"({msg_obj}{group}ZZZZ)V"),
+    ("createDocumentLayout", f"(I{msg_obj})I"),
+    ("shouldDrawMenuDrawable", "()Z"), ("checkPhotoImageMotionEvent", "(Landroid/view/MotionEvent;)Z"),
+    ("getRadialProgress", f"(){ui}Components/RadialProgress2;"),
+    ("drawRadialProgress", "(Landroid/graphics/Canvas;)V"),
+})
+expected[ui + "Components/RadialProgress2;"] = {("getProgressRect", "()Landroid/graphics/RectF;")}
+expected[document_cell] = {
+    ("nameTextView", "Landroid/widget/TextView;"), ("viewType", "I"),
+    ("placeholderImageView", "Landroid/widget/ImageView;"), ("extTextView", "Landroid/widget/TextView;"),
+    ("checkBox", ui + "Components/CheckBox2;"), ("getImageView", f"(){ui}Components/BackupImageView;"),
+    ("onMeasure", "(II)V"), ("onLayout", "(ZIIII)V"), ("setDocument", f"({msg_obj}Z)V"),
+}
+expected[msg_obj].update({("isAyuDeleted", "()Z"), ("mediaExists", "Z"), ("attachPathExists", "Z")})
+expected[events].add(("postNotificationNameInternal", f"(IZ{obj_array})V"))
+expected[shared_layout].update({("skipPhotos", "Z"), ("photoVideoChangeColumnsAnimation", "Z"),
+                                ("jumpToRunnable", "Ljava/lang/Runnable;")})
+expected[shared_data].update({("endReached", "[Z"), ("filterType", "I"), ("loadingAfterFastScroll", "Z")})
+
+OLD_ASPECT = "Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"
+NEW_ASPECT = ui + "AspectRatioFrameLayout;"
+OLD_EXO = "Lcom/google/android/exoplayer2/"
+MODERN_PIP = "Lorg/telegram/utils/pip/"
+
+
+def modern_checks():
+    checks = {owner: members.copy() for owner, members in expected.items()
+              if not owner.startswith(pip)}
+    checks[viewer] -= {("pipSource", pip_source), ("pipIsAvailable", "()Z"),
+                       ("pipHidePrimaryWindowView", "(Ljava/lang/Runnable;)V"),
+                       ("pipShowPrimaryWindowView", "(Ljava/lang/Runnable;)V")}
+    checks[ui + "LaunchActivity;"].remove(("getPipController", f"(){pip_controller}"))
+    checks[msg + "AndroidUtilities;"].remove(("checkPipPermissions", "(Landroid/content/Context;)Z"))
+    checks[ui + "DialogsActivity;"].remove(("blur3_InvalidateBlur", "()V"))
+    del checks[ui + "Components/blur3/drawable/BlurredBackgroundDrawableRenderNode;"]
+
+    moved = {
+        OLD_ASPECT: NEW_ASPECT,
+        OLD_EXO + "ExoPlayer;": "Landroidx/media3/exoplayer/ExoPlayer;",
+        OLD_EXO + "video/VideoSize;": "Landroidx/media3/common/VideoSize;",
+        OLD_EXO + "Player$PositionInfo;": "Landroidx/media3/common/Player$PositionInfo;",
+        OLD_EXO + "trackselection/TrackSelector;": "Landroidx/media3/exoplayer/trackselection/TrackSelector;",
+        OLD_EXO + "trackselection/MappingTrackSelector;": "Landroidx/media3/exoplayer/trackselection/MappingTrackSelector;",
+        OLD_EXO + "trackselection/TrackSelectionParameters;": "Landroidx/media3/common/TrackSelectionParameters;",
+        OLD_EXO + "trackselection/TrackSelectionParameters$Builder;": "Landroidx/media3/common/TrackSelectionParameters$Builder;",
+        msg + "DispatchQueue;": msg + "DispatchQueue2;",
+    }
+    for old, new in moved.items():
+        if old in checks:
+            checks[new] = checks.pop(old)
+    for owner, members in checks.items():
+        for name, signature in members.copy():
+            updated = signature
+            for old, new in moved.items():
+                updated = updated.replace(old, new)
+            if updated != signature:
+                members.remove((name, signature))
+                members.add((name, updated))
+    settings = checks["Lcom/exteragram/messenger/plugins/ui/PluginSettingsActivity;"]
+    settings.remove(("resetItem", menu))
+    settings.add(("resetItem", ui + "ActionBar/SimpleActionBarMenuItem;"))
+    session = MODERN_PIP + "PipSession;"
+    host = MODERN_PIP + "SystemHost;"
+    checks[viewer].update({("ensurePipSession", "()V"), ("pipSession", session)})
+    checks[MODERN_PIP + "PipCoordinator;"] = {("systemHost", host)}
+    checks[host] = {
+        ("activity", "Landroid/app/Activity;"), ("active", session),
+        ("buildParams", f"({session}){pic_params}"), ("startEnter", f"({session})V"),
+        ("exitToApp", "()V"), ("findCandidate", f"(){session}"),
+        ("releaseMediaSession", "()V"), ("updateMediaSession", f"({session})V"),
+    }
+    return checks
+
+
+def verify(flavor, members_by_class):
+    found = {}
+    for dex in flavor.glob("classes*.dex"):
+        with subprocess.Popen([str(dump), str(dex)], stdout=subprocess.PIPE) as process:
+            current = None
+            name = None
+            for line in process.stdout:
+                if line.startswith(b"  Class descriptor"):
+                    descriptor = line.split(b"'")[1].decode()
+                    current = found.setdefault(descriptor, set()) if descriptor in members_by_class else None
                     name = None
-        assert process.wait() == 0, dex
-missing = {key: members - found.get(key, set()) for key, members in expected.items()
-           if key not in found or members - found[key]}
-for key, members in missing.items():
-    print(key, members)
-    for name, _ in members:
-        print("  ", sorted(item for item in found.get(key, []) if item[0] == name))
-assert not missing, f"{len(missing)} classes with missing signatures"
-print(f"{flavor.name}: verified {len(expected)} classes and {sum(map(len, expected.values()))} members")
+                elif current is not None:
+                    if line.startswith(b"      name "):
+                        name = line.split(b"'")[1].decode()
+                    elif line.startswith(b"      type ") and name:
+                        current.add((name, line.split(b"'")[1].decode()))
+                        name = None
+            assert process.wait() == 0, dex
+    missing = {key: members - found.get(key, set()) for key, members in members_by_class.items()
+               if key not in found or members - found[key]}
+    for key, members in missing.items():
+        print(key, members)
+        for name, _ in members:
+            print("  ", sorted(item for item in found.get(key, []) if item[0] == name))
+    assert not missing, f"{flavor.name}: {len(missing)} classes with missing signatures"
+    print(f"{flavor.name}: verified {len(members_by_class)} classes and {sum(map(len, members_by_class.values()))} members")
+
+
+flavor = next(path for path in base.glob("NagramXF-v13.2.2*plugin-arm64*") if path.is_dir())
+verify(flavor, modern_checks())

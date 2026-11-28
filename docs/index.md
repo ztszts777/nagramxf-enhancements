@@ -7,7 +7,7 @@ hero:
   tagline: Browse chats faster and fine-tune the photo, video, and music players in NagramXF.
   actions:
     - theme: brand
-      text: Download plugin
+      text: Public downloads
       link: https://github.com/ztszts777/nagramxf-enhancements/releases/latest/download/nagramxf_media_suite.plugin
     - theme: alt
       text: Installation guide
@@ -25,6 +25,10 @@ features:
     details: Apply each chat’s AyuGram settings to previews, pinned messages, shared media, and fullscreen browsing.
     link: /features#ayugram-filters
     linkText: AyuGram integration
+  - title: Bookmarks and chat extras
+    details: Save photos, albums, and messages, find existing saves, and format counts as 4.8W instead of 48K.
+    link: /features#bookmarks
+    linkText: Bookmarks and chat features
 ---
 
-Requires NagramXF 12.10.1 or newer with the plugin engine. [See the tested build and install steps](/installation).
+The v1.8.0 source build requires NagramXF 13.2.2 or newer with the plugin engine. [See supported versions and installation](/installation).

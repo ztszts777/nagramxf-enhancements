@@ -16,11 +16,13 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from functools import lru_cache
 import json
+import math
+import re
 from time import monotonic
 from uuid import uuid4
 
 from android_utils import OnClickListener, OnLongClickListener, R, run_on_ui_thread
-from base_plugin import BasePlugin
+from base_plugin import BasePlugin, HookFilter
 from client_utils import RequestCallback
 from java import cast, dynamic_proxy, jarray, jbyte, jclass, jfloat, jint
 
@@ -28,8 +30,8 @@ __id__ = "nagramxf_media_suite"
 __name__ = "NagramXF Enhancements"
 __description__ = "Media playback, filters and chat UI · 播放器、消息过滤与聊天界面"
 __author__ = "ztszts777 / TGFastViewer by dunxuan"
-__version__ = "1.7.1"
-__app_version__ = ">=12.10.1"
+__version__ = "1.8.0"
+__app_version__ = ">=13.2.2"
 
 LANGUAGE_AUTO, LANGUAGE_CHINESE, LANGUAGE_ENGLISH = range(3)
 plugin_language = "zh"
@@ -86,8 +88,18 @@ def component(filename, drop=()):
             removable = node.name in drop
         if removable:
             del lines[node.lineno - 1:node.end_lineno]
-    return ("\n".join(lines).strip().replace("(BasePlugin):", "(PluginFeature):")
-            .replace("(MediaCapsule, BasePlugin):", "(MediaCapsule, PluginFeature):"))
+    combined = ("\n".join(lines).strip().replace("(BasePlugin):", "(PluginFeature):")
+                .replace("(MediaCapsule, BasePlugin):", "(MediaCapsule, PluginFeature):"))
+    if filename == "media_sleep_timer.plugin":
+        combined = combined.replace("resolve_method(", "method(")
+        combined = combined.replace('any(member.getName() == "pipHidePrimaryWindowView" for member in viewer.getDeclaredMethods())',
+                                    'has_native_method(viewer, "pipHidePrimaryWindowView")')
+    elif filename == "system_video_pip.plugin":
+        combined = combined.replace('any(member.getName() == "ensurePipSession" for member in self.viewer_type.getDeclaredMethods())',
+                                    'has_native_method(self.viewer_type, "ensurePipSession")')
+    elif filename == "tgfastviewer_nagramxf.plugin":
+        combined = combined.replace("declared_method(", "method(")
+    return combined
 
 
 wrapper = '''
@@ -138,13 +150,14 @@ class MainTabsGlass(PluginFeature):
         self.no_args = jarray(jclass("java.lang.Object"))([])
         owner = self.tabs_type.getClass()
         self.refresh_tab_source = method(owner, "blur3_invalidateBlur", 0)
-        self.refresh_dialog_source = method(self.dialogs_type, "blur3_InvalidateBlur", 0)
+        self.refresh_dialog_source = (method(self.dialogs_type, "blur3_InvalidateBlur", 0)
+                                      if has_native_method(self.dialogs_type, "blur3_InvalidateBlur") else None)
         self.views = tuple(field(owner, name) for name in ("tabsView", "tabsBarContainer", "searchTabButton"))
         self.margin = jclass("tw.nekomimi.nekogram.helpers.MainTabsHelper").getMainTabsMargin()
         self.render_node = None
         self.blurred_drawable = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable")
         self.enabled_effects = []
-        if jclass("android.os.Build$VERSION").SDK_INT >= 33:
+        if self.refresh_dialog_source is not None and jclass("android.os.Build$VERSION").SDK_INT >= 33:
             self.render_node = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawableRenderNode")
             render_type = self.render_node.getClass()
             self.effect = field(render_type, "liquidGlassEffect")
@@ -278,46 +291,70 @@ class MainTabsGlass(PluginFeature):
 
 def settings_groups():
     return (
-        ("媒体浏览", (
-            ("fast_viewer", "快速浏览", "预载相邻媒体，保留完整相册"),
-            ("album_thumbnails", "缩略图侧栏", "点小白条展开或收起，左右拖动调宽"),
-            ("filter_display", "同步 AyuGram 过滤", "应用到聊天预览、置顶和媒体库"),
+        ("聊天与列表", ((None, (
+            ("filter_display", "AyuGram 过滤增强", "将既有过滤规则应用到聊天预览、置顶消息和媒体库"),
+            ("bookmarks", "收藏增强", "在聊天和媒体查看器添加书签，识别已有收藏并防止重复"),
+            ("long_attachment_names", "三行文件名", "最多显示三行，过长时省略中间并保留首尾"),
+            ("main_tabs_glass", "聊天列表玻璃底栏", "聊天列表底部的标签和搜索"),
+            ("chat_folder_return", "返回原聊天文件夹", "退出聊天时恢复进入前所在的文件夹"),
+            ("cache_limit_check", "缓存上限检查", "到达检查条件时启动 NagramXF 原生缓存清理"),
+        )),)),
+        ("媒体浏览", ((None, (
+            ("fast_viewer", "相邻媒体预加载", "打开媒体时预载前后内容，保持相册完整"),
+            ("album_thumbnails", "媒体缩略图", "点击把手展开或收起，拖动可调大小"),
+            ("media_library_prefetch", "媒体库预加载", "接近已加载区域末尾时提前请求下一页"),
+        )),)),
+        ("照片与视频查看器", (
+            ("界面与入口", (
+                ("video_toolbar", "视频查看器界面", "播放控件、顶部说明、视频设置和媒体库定位"),
+                ("photo_shadows", "照片查看器界面", "顶部说明、阴影和媒体库定位"),
+            )),
+            ("播放与缩放手势", (
+                ("double_tap", "双击播放或暂停", "双击视频中央"),
+                ("double_tap_seek", "双击快退或快进", "双击视频两侧"),
+                ("hold_speed", "长按加速", "松手恢复原速"),
+                ("pinch", "双指缩放", None),
+                ("brightness_swipe", "左侧竖滑调亮度", "退出播放器后恢复"),
+                ("volume_swipe", "右侧竖滑调音量", "退出播放器后恢复"),
+            )),
+            ("全屏与旋转", (
+                ("fullscreen_swipe", "中央竖滑切换全屏", "视频中央下滑进入，上滑退出"),
+                ("auto_fullscreen", "打开媒体时自动旋转", "打开视频时按比例调整方向，打开照片时保持当前方向"),
+                ("auto_fullscreen_on_switch", "切换媒体时自动旋转", "左右切换照片或视频时按比例调整方向"),
+                ("orientation", "按媒体比例锁定方向", "转动设备至与媒体相符的方向后锁定"),
+            )),
+            ("视频亮度与音量振动", ()),
         )),
-        ("播放器界面", (
-            ("video_toolbar", "视频工具栏", None),
-            ("photo_shadows", "媒体说明与阴影", "说明显示在顶部"),
-            ("video_autoplay", "显示视频播放模式", "可从视频设置开启，后台听视频也适用"),
-        )),
-        ("聊天界面", (
-            ("main_tabs_glass", "紧凑玻璃底栏", "聊天列表底部的标签和搜索"),
-        )),
-        ("播放手势", (
-            ("double_tap", "双击播放或暂停", "双击屏幕中央"),
-            ("double_tap_seek", "双击跳转", "双击屏幕两侧"),
-            ("hold_speed", "长按倍速", "松手恢复原速"),
-            ("pinch", "双指缩放", None),
-            ("brightness_swipe", "左侧滑动调亮度", "退出播放器后恢复"),
-            ("volume_swipe", "右侧滑动调音量", "退出播放器后恢复"),
-        )),
-        ("手势振动", ()),
-        ("全屏与旋转", (
-            ("fullscreen_swipe", "滑动切换全屏", "中央下滑进入，上滑退出"),
-            ("orientation", "按比例锁定方向", "转到媒体对应的横向或竖向后锁定"),
-            ("auto_fullscreen", "宽视频自动横屏", None),
-            ("auto_fullscreen_on_switch", "切换媒体时自动旋转", "随自动横屏生效"),
-        )),
-        ("音频与播控", (
-            ("audio_toolbar", "音乐工具栏", None),
-            ("hide_audio_profile_button", "隐藏添加到个人资料", None),
-            ("timer", "睡眠定时", "适用于音乐和视频"),
+        ("音乐播放器", ((None, (
+            ("audio_toolbar", "音乐播放器布局", "双行控件、倍速和在聊天中查看"),
+            ("hide_audio_profile_button", "隐藏音乐资料页按钮", None),
+        )),)),
+        ("播放方式与定时", ((None, (
+            ("video_autoplay", "视频播放模式选项", "在视频设置中选择播完停止、循环播放或连续播放"),
+            ("timer", "睡眠定时", "在视频与音乐播放器显示定时时钟"),
+        )),)),
+        ("视频后台与系统播控", ((None, (
+            ("background_audio", "后台听视频", "退出视频页后保留音频和播放状态"),
             ("system_pip", "系统画中画", None),
-            ("media_controls", "系统播控", None),
-            ("background_audio", "视频后台播放", "退出视频页后继续播放音频"),
-        )),
+            ("media_controls", "视频系统播控", None),
+        )),)),
     )
 
-SETTINGS = tuple(setting for _, settings in settings_groups() for setting in settings)
-DEFAULTS = {"auto_fullscreen_on_switch": False}
+
+SETTINGS = tuple(setting for _, sections in settings_groups() for _, group in sections for setting in group)
+
+DEFAULTS = {"auto_fullscreen_on_switch": False, "long_attachment_names": False}
+TABLET_DEFAULTS = dict(DEFAULTS, auto_fullscreen=False, orientation=False)
+ROTATION_SETTINGS = ("auto_fullscreen", "auto_fullscreen_on_switch", "orientation")
+
+
+def switch_defaults():
+    if jclass is not None:
+        context = jclass("org.telegram.messenger.ApplicationLoader").applicationContext
+        if context is not None and context.getResources().getConfiguration().smallestScreenWidthDp >= 600:
+            return TABLET_DEFAULTS
+    return DEFAULTS
+
 SUITE_DEFAULTS = {"thumbnail_portrait_position": THUMBNAIL_POSITION_BOTTOM,
                   "adjustment_tick_strength": 60, "adjustment_tick_rate": 30}
 SWITCH_KEYS = frozenset(key for key, _, _ in SETTINGS)
@@ -421,7 +458,10 @@ class PluginSettingRows(PluginFeature):
         self.settings_engine_type = jclass("com.exteragram.messenger.plugins.PluginsController$PluginsEngine")
         self.screen_plugin = field(screen, "plugin")
         self.screen_list = field(screen, "listView")
-        self.screen_reset = field(screen, "resetItem")
+        self.screen_reset = next((member for member in screen.getDeclaredFields()
+                                  if member.getName() == "resetItem"), None)
+        if self.screen_reset is not None:
+            self.screen_reset.setAccessible(True)
         self.row_title = field(cell, "textView")
         self.row_detail = field(cell, "valueTextView")
         self.measure_spec = jclass("android.view.View$MeasureSpec")
@@ -442,7 +482,7 @@ class PluginSettingRows(PluginFeature):
         if plugin is not None and plugin.getId() == __id__ and listing is not None:
             self.lists = [ref for ref in self.lists if ref.get() not in (None, listing)]
             self.lists.append(self.weak_reference(listing))
-            reset = self.screen_reset.get(screen)
+            reset = self.screen_reset.get(screen) if self.screen_reset is not None else None
             self.settings_reset = self.weak_reference(reset) if reset is not None else None
 
     def save_switch_without_rebind(self, param):
@@ -490,14 +530,119 @@ class PluginSettingRows(PluginFeature):
             self.unhook_method(hook)
 
 
+class MediaLibraryPrefetch(PluginFeature):
+    def on_plugin_load(self):
+        layout = jclass("org.telegram.ui.Components.SharedMediaLayout").getClass()
+        page = jclass("org.telegram.ui.Components.SharedMediaLayout$MediaPage").getClass()
+        data = jclass("org.telegram.ui.Components.SharedMediaLayout$SharedMediaData").getClass()
+        controller = jclass("org.telegram.messenger.MediaDataController")
+        self.media_types = (controller.MEDIA_PHOTOVIDEO, controller.MEDIA_FILE, controller.MEDIA_AUDIO,
+                            controller.MEDIA_URL, controller.MEDIA_MUSIC, controller.MEDIA_GIF)
+        self.photo_types = (controller.MEDIA_PHOTOVIDEO, controller.MEDIA_PHOTOS_ONLY,
+                            controller.MEDIA_VIDEOS_ONLY)
+        self.pages = field(layout, "mediaPages")
+        self.data = field(layout, "sharedMediaData")
+        self.selected = field(page, "selectedType")
+        self.searching = field(layout, "searching")
+        self.search_was = field(layout, "searchWas")
+        self.changing_columns = field(layout, "photoVideoChangeColumnsAnimation")
+        self.pending_jump = field(layout, "jumpToRunnable")
+        self.parent = field(layout, "profileActivity")
+        self.dialog = field(layout, "dialog_id")
+        self.merge_dialog = field(layout, "mergeDialogId")
+        self.topic = field(layout, "topicId")
+        self.skip_photos = field(layout, "skipPhotos")
+        self.loading = field(data, "loading")
+        self.fast_scroll_loading = field(data, "loadingAfterFastScroll")
+        self.looper = jclass("android.os.Looper")
+        self.ui_thread = self.looper.getMainLooper()
+        self.request_failed = False
+        events = jclass("org.telegram.messenger.NotificationCenter")
+        self.hooks = [
+            self.hook_method(method(layout, "checkLoadMoreScroll", 3), after=self.after_scroll_check),
+            self.hook_method(method(events.getClass(), "postNotificationNameInternal", 3),
+                             before=self.filter_missing_deleted_media,
+                             before_filters=[HookFilter.ArgumentEqual(0, jclass("java.lang.Integer")(events.mediaDidLoad))]),
+        ]
+
+    def filter_missing_deleted_media(self, param):
+        payload = param.args[2]
+        if len(payload) < 8 or int(payload[4]) not in (0, 1, 2, 4, 5, 6, 7):
+            return
+        media = payload[2]
+        if media is None:
+            return
+        # The client has already checked local availability on its file queue.
+        for index in range(media.size() - 1, -1, -1):
+            if unavailable_deleted_media(media.get(index)):
+                media.remove(index)
+
+    def after_scroll_check(self, param):
+        if self.request_failed or self.looper.myLooper() != self.ui_thread:
+            return
+        layout, (page, listing, manager) = param.thisObject, param.args
+        kind = self.selected.getInt(page)
+        if (not 0 <= kind < len(self.media_types) or self.pages.get(layout)[0] != page
+                or not listing.isShown() or (self.searching.getBoolean(layout) and self.search_was.getBoolean(layout))
+                or self.changing_columns.getBoolean(layout) or self.pending_jump.get(layout) is not None):
+            return
+        data = self.data.get(layout)[kind]
+        if self.loading.getBoolean(data) or self.fast_scroll_loading.getBoolean(data):
+            return
+        scrollbar = listing.getFastScroll()
+        if scrollbar is not None and scrollbar.isPressed():
+            return
+        first, last = manager.findFirstVisibleItemPosition(), manager.findLastVisibleItemPosition()
+        if first < 0 or last < first:
+            return
+        if kind in (0, 1, 2, 4):
+            start = data.getStartOffset()
+            end = start + data.getMessages().size()
+        else:
+            adapter = listing.getAdapter()
+            if adapter is None:
+                return
+            start, end = 0, adapter.getItemCount()
+        remaining = end - last - 1
+        if last < start or not 0 < remaining <= min(48, max(12, last - first + 1)):
+            return
+        self.request_next_page(layout, data, kind)
+
+    def request_next_page(self, layout, data, kind):
+        source = int(bool(data.endReached[0]))
+        dialog = self.merge_dialog.getLong(layout) if source else self.dialog.getLong(layout)
+        parent = self.parent.get(layout)
+        if not dialog or data.endReached[source] or parent is None:
+            return
+        photo_filter = int(data.filterType) if kind == 0 else 0
+        media_type = self.photo_types[photo_filter] if photo_filter in (1, 2) else self.media_types[kind]
+        # Reuse the host cursor and request identity. Only the real date jump owns its loading flag.
+        self.loading.setBoolean(data, True)
+        try:
+            parent.getMediaDataController().loadMedia(
+                dialog, 50, int(data.max_id[source]), 0, media_type, self.topic.getLong(layout),
+                1, parent.getClassGuid(), int(data.requestIndex), None, None, self.skip_photos.getBoolean(None))
+        except Exception as error:
+            self.loading.setBoolean(data, False)
+            self.request_failed = True
+            self.log(f"Media library prefetch fell back to native scrolling: {type(error).__name__}")
+
+    def on_plugin_unload(self):
+        for hook in self.hooks:
+            self.unhook_method(hook)
+
+
 FEATURES = (
     (PluginSettingRows, ()),
+    (AttachmentNames, ("long_attachment_names",)),
+    (CacheLimitSchedule, ("cache_limit_check",)),
+    (MediaLibraryPrefetch, ("media_library_prefetch",)),
     (FastViewerPlugin, ("fast_viewer",)),
     (AyuFilterDisplayFix, ("filter_display",)),
     (MainTabsGlass, ("main_tabs_glass",)),
-    (ChatFolderReturn, ()),
+    (ChatFolderReturn, ("chat_folder_return",)),
     (TenThousandCounts, ()),
-    (VideoSeekbarGestureInsets, ("video_toolbar", "photo_shadows", "album_thumbnails",
+    (VideoSeekbarGestureInsets, ("video_toolbar", "photo_shadows", "album_thumbnails", "bookmarks",
                                "double_tap", "double_tap_seek", "hold_speed",
                                "pinch", "fullscreen_swipe", "orientation",
                                "brightness_swipe", "volume_swipe", "auto_fullscreen", "auto_fullscreen_on_switch")),
@@ -510,11 +655,7 @@ class NagramXFMediaSuite(BasePlugin):
     def select_language(self, mode):
         global plugin_language
         language = system_language_code() if mode == LANGUAGE_AUTO and jclass is not None else "zh"
-        selected = choose_language(mode, language)
-        if plugin_language != selected:
-            plugin_language = selected
-            if hasattr(self, "slider_factories"):
-                self.slider_factories.clear()
+        plugin_language = choose_language(mode, language)
 
     def change_language(self, mode):
         mode = int(mode)
@@ -552,102 +693,122 @@ class NagramXFMediaSuite(BasePlugin):
 
     def on_plugin_load(self):
         self.select_language(self.get_setting("plugin_language", LANGUAGE_AUTO))
-        self.flags = {key: bool(self.get_setting(key, DEFAULTS.get(key, True))) for key, _, _ in SETTINGS}
+        defaults = switch_defaults()
+        self.flags = {key: bool(self.get_setting(key, defaults.get(key, True))) for key, _, _ in SETTINGS}
         self.components = {}
         self.running = True
         run_on_ui_thread(lambda: self.apply_settings(stagger=True), 24)
 
     def create_settings(self):
-        from ui.settings import Header, Input, Selector, Switch
+        from ui.settings import Custom, Divider, Header, Input, Selector, Switch, Text
 
         self.select_language(self.get_setting("plugin_language", LANGUAGE_AUTO))
+        native_item = jclass("org.telegram.ui.Components.UItem")
         rows = [Selector(key="plugin_language", text="插件语言", default=LANGUAGE_AUTO,
                          items=["跟随系统语言", "简体中文", "English"],
                          on_change=self.change_language)]
-        for title, group in settings_groups():
-            rows.append(Header(text=title))
-            for key, label, detail in group:
-                rows.append(Switch(key=key, text=label, subtext=detail, default=DEFAULTS.get(key, True),
-                                   on_change=lambda enabled, name=key: self.change_feature(name, enabled)))
-                if key == "hold_speed":
-                    speeds = (*[f"{speed:g}×" for speed in HOLD_SPEED_PRESETS], "自定义")
-                    rows.append(self.slider_setting("hold_speed_preset", "倍速预设", 0, len(speeds) - 1,
-                                                    DEFAULT_HOLD_SPEED_INDEX, speeds.__getitem__, speeds))
-                    rows.append(Input(key="hold_speed_custom", text="自定义倍速", default="2.5",
-                                      subtext="预设选「自定义」后使用",
-                                      on_change=lambda value: self.change_video_value("hold_speed_custom", value)))
-                elif key == "album_thumbnails":
-                    rows.append(thumbnail_default_state_setting(
-                        lambda value: self.change_video_value("thumbnail_default_state", value)))
-                    rows.append(thumbnail_state_scope_setting(
-                        lambda value: self.change_video_value("thumbnail_state_scope", value)))
-                    rows.append(thumbnail_position_setting(
-                        lambda value: self.change_video_value("thumbnail_portrait_position", value),
-                        SUITE_DEFAULTS["thumbnail_portrait_position"]))
-            if title == "手势振动":
-                rows.extend([
-                    self.slider_setting("adjustment_tick_strength", "振动强度", 0, 100,
-                                        SUITE_DEFAULTS["adjustment_tick_strength"], lambda n: f"{n}%" if n else "关闭"),
-                    self.slider_setting("adjustment_tick_rate", "频率上限", 0, 30,
-                                        SUITE_DEFAULTS["adjustment_tick_rate"], lambda n: f"{n} 次/秒" if n else "关闭"),
-                    self.slider_setting("adjustment_tick_percent", "振动刻度", 1, 100,
-                                        DEFAULT_ADJUSTMENT_TICK_PERCENT, lambda n: f"{n}%"),
-                ])
+        defaults = switch_defaults()
+        for title, sections in settings_groups():
+            rows.extend((Divider(), Header(text=title)))
+            for index, (subtitle, group) in enumerate(sections, 1):
+                if subtitle is not None:
+                    rows.append(Custom(item=native_item.asBlackHeader(subtitle).setId(index)))
+                for key, label, detail in group:
+                    default = defaults.get(key, True)
+                    if key in ROTATION_SETTINGS:
+                        default = bool(self.get_setting(key, default))
+                    rows.append(Switch(key=key, text=label, subtext=detail, default=default,
+                                       on_change=lambda enabled, name=key: self.change_feature(name, enabled)))
+                    if key == "hold_speed":
+                        speeds = (*[f"{speed:g}×" for speed in HOLD_SPEED_PRESETS], "自定义")
+                        rows.extend((Header(text="长按倍速预设"), self.slider_setting(
+                            5, "hold_speed_preset", 0, len(speeds) - 1, DEFAULT_HOLD_SPEED_INDEX, choices=speeds)))
+                        rows.append(Input(key="hold_speed_custom", text="长按自定义倍速", default="2.5",
+                                          subtext="预设选「自定义」后使用",
+                                          on_change=lambda value: self.change_video_value("hold_speed_custom", value)))
+                    elif key == "album_thumbnails":
+                        rows.append(thumbnail_default_state_setting(
+                            lambda value: self.change_video_value("thumbnail_default_state", value)))
+                        rows.append(thumbnail_state_scope_setting(
+                            lambda value: self.change_video_value("thumbnail_state_scope", value)))
+                        rows.append(thumbnail_position_setting(
+                            lambda value: self.change_video_value("thumbnail_portrait_position", value),
+                            SUITE_DEFAULTS["thumbnail_portrait_position"]))
+                if subtitle == "视频亮度与音量振动":
+                    rows.extend([
+                        Header(text="振动强度"),
+                        self.slider_setting(6, "adjustment_tick_strength", 0, 100,
+                                            SUITE_DEFAULTS["adjustment_tick_strength"], lambda n: f"{n}%" if n else "关闭"),
+                        Header(text="振动频率上限"),
+                        self.slider_setting(7, "adjustment_tick_rate", 0, 30,
+                                            SUITE_DEFAULTS["adjustment_tick_rate"], lambda n: f"{n} 次/秒" if n else "关闭"),
+                        Header(text="亮度与音量振动间隔"),
+                        self.slider_setting(8, "adjustment_tick_percent", 1, 100,
+                                            DEFAULT_ADJUSTMENT_TICK_PERCENT, lambda n: f"{n}%"),
+                    ])
+            if title == "聊天与列表":
+                rows.append(self.full_numbers_setting(native_item))
+        docs_locale = "zh-cn/" if plugin_language == "zh" else ""
+        rows.extend((Divider(), Header(text="项目链接")))
+        for text, detail, url in (
+            ("项目仓库", "NagramXF Enhancements", "https://github.com/ztszts777/nagramxf-enhancements"),
+            ("使用文档", None, f"https://ztszts777.github.io/nagramxf-enhancements/{docs_locale}features.html"),
+            ("我的主页", None, "https://github.com/ztszts777"),
+        ):
+            rows.append(Text(text=text, subtext=detail, icon="msg_link",
+                             on_click=lambda view, link=url: self.open_project_link(view, link)))
         return rows
 
-    def slider_setting(self, key, title, minimum, maximum, default, format_value, choices=None):
-        from ui.settings import Input, Selector, SimpleSettingFactory
+    def open_project_link(self, view, url):
+        jclass("org.telegram.messenger.browser.Browser").openUrlInSystemBrowser(view.getContext(), url)
 
-        if not hasattr(self, "slider_factories"):
-            self.slider_factories = {}
-        factory = self.slider_factories.get(key)
-        if factory is None:
-            steps = maximum - minimum
-            positions = tuple(i / steps for i in range(steps + 1)) if choices else (0.0, 1.0)
-            labels = choices or (format_value(minimum), format_value(maximum))
+    def full_numbers_setting(self, native_item):
+        from ui.settings import Custom
 
-            def create(context, _list_view, _account, _guid, _provider):
-                return jclass("android.widget.FrameLayout")(context)
+        config = jclass("tw.nekomimi.nekogram.NekoConfig").disableNumberRounding
+        item = native_item.asCheck(9, "显示完整数字",
+                                   "关闭时使用 K 转 W，如 48K → 4.8W。与 NagramXF 通用设置同步。", True)
+        item.setChecked(config.Bool())
 
-            def bind(view, _item, _divider, _adapter, _list_view):
-                capsule = self.get_capsule_ui()
-                host = cast(capsule.frame_layout, view)
-                theme = jclass("org.telegram.ui.ActionBar.Theme")
-                primary = theme.getColor(theme.key_windowBackgroundWhiteBlackText)
-                secondary = theme.getColor(theme.key_dialogTextGray2)
-                accent = theme.getColor(theme.key_windowBackgroundWhiteBlueText)
-                palette = (primary, secondary, accent, (primary & 0xFFFFFF) | 0x24000000, WHITE)
-                value = adjustment_tick_value(self.get_setting(key, default), default, minimum, maximum)
-                initial = (value - minimum) / steps
+        def toggle(view):
+            checked = config.toggleConfigBool()
+            item.setChecked(checked)
+            cast(jclass("org.telegram.ui.Cells.TextCheckCell"), view).setChecked(checked)
 
-                def from_progress(progress):
-                    return minimum + round(progress * steps)
+        return Custom(item=item, on_click=toggle)
 
-                def apply(final, progress, _point):
-                    if final:
-                        self.change_video_value(key, from_progress(progress))
+    def slider_setting(self, row_id, key, minimum, maximum, default, format_value=None, *, choices=None):
+        from ui.settings import Custom
 
-                slider = capsule.make_gear_capsule(host.getContext(), title, positions, labels, initial,
-                    lambda progress: format_value(from_progress(progress)), apply, palette=palette, steps=steps)
-                host.setBackgroundColor(jint(theme.getColor(theme.key_windowBackgroundWhite)))
-                host.removeAllViews()
-                host.addView(slider, capsule.frame_params(-1, -2))
+        native_item = jclass("org.telegram.ui.Components.UItem")
+        string = jclass("java.lang.String")
+        initial = adjustment_tick_value(self.get_setting(key, default), default, minimum, maximum)
+        owner = self
 
-            factory = SimpleSettingFactory(create, bind)
-            self.slider_factories[key] = factory
-        setting = factory()
-        if setting.factory is not None:
-            return setting
-        def change(value):
-            self.change_video_value(key, value)
+        class Change(dynamic_proxy(jclass("org.telegram.messenger.Utilities$Callback"))):
+            def run(self, value):
+                value = int(value)
+                if value != item.intValue:
+                    item.intValue = value
+                    owner.change_video_value(key, value)
 
-        if choices:
-            return Selector(key=key, text=title, default=default, items=list(choices), on_change=change)
-        return Input(key=key, text=title, default=str(default), on_change=change)
+        if choices is not None:
+            item = native_item.asSlideView(jarray(string)(choices), initial, Change())
+        else:
+            class Label(dynamic_proxy(jclass("org.telegram.messenger.Utilities$CallbackReturn"))):
+                def run(self, value):
+                    return string(format_value(int(value)))
+
+            item = native_item.asIntSlideView(0, minimum, initial, maximum, Label(), Change())
+        return Custom(item=item.setId(row_id))
 
     def change_feature(self, key, enabled):
         enabled = bool(enabled)
         self.flags[key] = enabled
+        if key in ROTATION_SETTINGS:
+            video = self.components.get(VideoSeekbarGestureInsets)
+            if video is not None:
+                video[1].flags[key] = enabled
         self.set_setting(key, enabled)
         affected = tuple((feature, keys) for feature, keys in FEATURES if key in keys)
         run_on_ui_thread(lambda: self.apply_settings(affected), 32)
@@ -680,7 +841,7 @@ class NagramXFMediaSuite(BasePlugin):
             if previous is not None and previous[0] == values:
                 continue
             if (feature is VideoSeekbarGestureInsets and previous is not None
-                    and previous[0][:-1] == values[:-1]):
+                    and any(values) and previous[0][:-1] == values[:-1]):
                 component = previous[1]
                 component.flags["auto_fullscreen_on_switch"] = values[-1]
                 self.components[feature] = (values, component)
@@ -707,18 +868,23 @@ class NagramXFMediaSuite(BasePlugin):
             if previous is not None:
                 self.components.pop(feature)
                 previous[1].on_plugin_unload()
-            if not keys or any(values[:-1] if feature is VideoSeekbarGestureInsets else values):
+            if not keys or any(values):
                 component = feature(self, dict(zip(keys, values)))
                 if feature is VideoSeekbarGestureInsets:
                     self.configure_video_values(component)
                     component.on_thumbnail_edge = self.prefetch_thumbnail_edge
+                    component.open_timer_from_toolbar = self.open_timer_from_toolbar
                     component.caption_source_hidden = self.album_caption_hidden
+                if feature is FastViewerPlugin:
+                    component.on_sidebar_page = self.refresh_sidebar_page
+                    component.on_sidebar_continue = self.continue_sidebar_page
                 if feature is SystemVideoPip:
                     component.on_background_handoff = self.keep_video_timer
                     component.autoplay_timer_due = self.video_timer_due
                     component.make_playback_mode_capsule = self.make_playback_mode_capsule
                 if feature is MediaSleepTimer:
                     component.make_timer_capsule = self.make_timer_capsule
+                    component.make_video_timer_popup = self.make_video_timer_popup
                 self.components[feature] = (values, component)
                 try:
                     component.on_plugin_load()
@@ -737,23 +903,87 @@ class NagramXFMediaSuite(BasePlugin):
             self.capsule_ui = capsule
         return self.capsule_ui
 
+    def open_timer_from_toolbar(self, anchor, viewer_ref):
+        timer = self.components.get(MediaSleepTimer)
+        if timer is None:
+            return False
+        timer[1].open_video_timer(anchor, viewer_ref)
+        return True
+
+    def make_video_timer_popup(self, anchor, rows, provider):
+        context = anchor.getContext()
+        native_popup = jclass("org.telegram.ui.ActionBar.ActionBarPopupWindow")
+        native_layout = jclass("org.telegram.ui.ActionBar.ActionBarPopupWindow$ActionBarPopupWindowLayout")
+        measure = jclass("android.view.View$MeasureSpec")
+        rect = jclass("android.graphics.Rect")
+        dp = jclass("org.telegram.messenger.AndroidUtilities").dp
+        drawable = jclass("org.telegram.messenger.R$drawable").popup_fixed_alert4
+        layout = native_layout(context, drawable, provider, 0)
+        layout.setBackgroundColor(MEDIA_POPUP_COLOR)
+        layout.updateAnimation = True
+        layout.clipChildren = True
+        for view, params in rows:
+            layout.addView(view, params)
+        popup = native_popup(layout, -2, -2)
+        popup.setAnimationStyle(0)
+        popup.setOutsideTouchable(True)
+        popup.setClippingEnabled(True)
+        popup.setInputMethodMode(native_popup.INPUT_METHOD_NOT_NEEDED)
+
+        def show():
+            if not anchor.isAttachedToWindow():
+                return
+            frame, coordinates = rect(), jarray(jint)([0, 0])
+            anchor.getWindowVisibleDisplayFrame(frame)
+            anchor.getLocationOnScreen(coordinates)
+            x, y = coordinates
+            bounds = (frame.left, frame.top, frame.right, frame.bottom)
+            edge, gap = dp(8), dp(6)
+            width = min(dp(304), frame.right - frame.left - 2 * edge)
+            max_height = frame.bottom - frame.top - 2 * edge
+            if min(width, max_height) <= 0:
+                return
+            layout.measure(measure.makeMeasureSpec(width, measure.EXACTLY),
+                           measure.makeMeasureSpec(max_height, measure.AT_MOST))
+            height = layout.getMeasuredHeight()
+            anchor_width, anchor_height = anchor.getWidth(), anchor.getHeight()
+            prefer_below = y + anchor_height // 2 < (frame.top + frame.bottom) // 2
+            position = vertical_media_popup(*bounds, x, y, anchor_width, anchor_height,
+                                            width, height, gap, edge, prefer_below)
+            if position is None:
+                if x - frame.left - gap - edge >= width:
+                    position = side_popup_offsets(*bounds, x, y, anchor_height, width, height,
+                                                  gap, edge, edge, dp(12))
+                else:
+                    position = vertical_media_popup(*bounds, x, y, anchor_width, anchor_height,
+                                                    width, height, gap, edge, prefer_below, constrain=True)
+            popup.setFocusable(True)
+            if position is not None and show_anchored_media_popup(popup, layout, anchor, position):
+                popup.startAnimation(False)
+
+        return popup, show
+
     def make_timer_capsule(self, *args, **kwargs):
         return self.get_capsule_ui().make_gear_capsule(*args, **kwargs)
 
     def make_playback_mode_capsule(self, context, selected, select):
         modes, labels = zip(
+            (VIDEO_PLAY_LOOP, "循环播放"),
             (VIDEO_PLAY_STOP, "播完停止"),
             (VIDEO_PLAY_CONTINUOUS, "连续播放"),
-            (VIDEO_PLAY_LOOP, "循环播放"),
         )
         positions = (0.0, 0.5, 1.0)
 
         def apply(final, _, point):
-            if final:
-                select(modes[point])
+            nonlocal selected
+            if final and modes[point] != selected:
+                selected = modes[point]
+                select(selected)
 
-        return self.get_capsule_ui().make_gear_capsule(context, "播放模式", positions, labels,
-            positions[modes.index(selected)], None, apply, discrete=True)
+        return self.get_capsule_ui().make_gear_capsule(
+            context, "播放模式", positions, labels, positions[modes.index(selected)], None, apply,
+            palette=(WHITE, SLIDER_LABEL, SLIDER_ACTIVE, 0x42FFFFFF, WHITE),
+            discrete=True, divider=True, steps=2, centered_fill=True)
 
     def keep_video_timer(self, viewer):
         timer = self.components.get(MediaSleepTimer)
@@ -764,11 +994,23 @@ class NagramXFMediaSuite(BasePlugin):
         timer = self.components.get(MediaSleepTimer)
         return timer is not None and timer[1].reached_deadline_for(player) is not None
 
+    def refresh_sidebar_page(self, viewer):
+        entry = self.components.get(VideoSeekbarGestureInsets)
+        if entry is not None:
+            entry[1].refresh_sidebar_page(viewer)
+
+    def continue_sidebar_page(self, viewer, direction):
+        entry = self.components.get(VideoSeekbarGestureInsets)
+        if entry is not None:
+            entry[1].continue_sidebar_page(viewer, direction)
+
     def prefetch_thumbnail_edge(self, viewer, index, direction):
         fast = self.components.get(FastViewerPlugin)
         gallery = getattr(fast[1], "gallery", None) if fast is not None else None
-        if gallery is not None and gallery.viewer == viewer:
+        if gallery is not None and gallery.viewer == viewer and fast[1].active(gallery):
             gallery.prefetch(index, direction)
+            return True
+        return False
 
     def album_caption_hidden(self, message, chat, group):
         filtering = self.components.get(AyuFilterDisplayFix)
@@ -777,8 +1019,11 @@ class NagramXFMediaSuite(BasePlugin):
     def on_plugin_unload(self):
         self.running = False
         components, self.components = self.components, {}
-        for _, component in reversed(tuple(components.values())):
-            component.on_plugin_unload()
+        try:
+            for _, component in reversed(tuple(components.values())):
+                component.on_plugin_unload()
+        finally:
+            declared_methods_by_name.cache_clear()
 '''
 
 
@@ -823,10 +1068,11 @@ def localize(source, catalog):
 parts = [
     header.strip(),
     component("video_seekbar_gesture_insets.plugin"),
-    component("media_sleep_timer.plugin", {"VIDEO_TIMER_CONTROL_TAG", "WHITE"}),
+    component("media_sleep_timer.plugin", {"VIDEO_TIMER_CONTROL_TAG", "WHITE", "resolve_method"}),
     component("system_video_pip.plugin", {"field", "method", "STATE_ENDED"}),
-    component("tgfastviewer_nagramxf.plugin"),
+    component("tgfastviewer_nagramxf.plugin", {"declared_method"}),
     component("ayufilter_display_fix.plugin", {"field", "method"}),
+    component("chat_attachments.py"),
     wrapper.strip(),
 ]
 license_text = (plugins / "COPYING").read_text(encoding="utf-8").splitlines()

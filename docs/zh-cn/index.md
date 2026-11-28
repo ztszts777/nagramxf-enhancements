@@ -7,7 +7,7 @@ hero:
   tagline: 更快浏览聊天媒体，自定义照片、视频和音乐播放器。
   actions:
     - theme: brand
-      text: 下载插件
+      text: 下载公开版
       link: https://github.com/ztszts777/nagramxf-enhancements/releases/latest/download/nagramxf_media_suite.plugin
     - theme: alt
       text: 安装指南
@@ -25,6 +25,10 @@ features:
     details: 聊天预览、置顶栏、共享媒体和全屏浏览沿用各聊天的 AyuGram 设置。
     link: /zh-cn/features#ayugram-filters
     linkText: AyuGram 过滤
+  - title: 收藏与聊天增强
+    details: 收藏单张、整组相册或聊天消息，定位已有收藏，支持 48K 显示为 4.8W。
+    link: /zh-cn/features#bookmarks
+    linkText: 收藏与聊天功能
 ---
 
-需要带插件引擎的 NagramXF 12.10.1 或更新版本。[查看已核验版本与安装步骤](/zh-cn/installation)。
+v1.8.0 源码构建版需要带插件引擎的 NagramXF 13.2.2 或更新版本。[查看适配版本和安装步骤](/zh-cn/installation)。

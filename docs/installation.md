@@ -2,12 +2,12 @@
 
 ## Requirements {#requirements}
 
-- NagramXF **12.10.1 or newer** with the plugin engine. Open **N Settings → Plugins** to find it.
-- The suite’s Python regressions and client interface checks passed against NagramXF **12.10.1.1251** (build `30dcd6c`, `arm64-v8a`). The v1.7.0 settings scroll fix was also tested on a phone. [Tested client build](https://github.com/Keeperorowner/NagramXF/releases/tag/1251)
+- v1.8.0 requires **NagramXF 13.2.2 or newer** with the plugin engine. APK interface checks use **13.2.2.1253** (`2e129a7`, `arm64-v8a`). [NagramXF build source](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
+- NagramXF 12.10.1 users can keep using the [v1.7.1 public release](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1).
 
 ## Install the plugin {#install}
 
-1. [Download `nagramxf_media_suite.plugin`](https://github.com/ztszts777/nagramxf-enhancements/releases/latest/download/nagramxf_media_suite.plugin) from GitHub Releases.
+1. Use the attached `.plugin` file or choose a compatible version from [GitHub Releases](https://github.com/ztszts777/nagramxf-enhancements/releases).
 2. In NagramXF, open **N Settings → Plugins** and enable the plugin engine.
 3. Tap **+**, select the downloaded file, and enable **NagramXF Enhancements**.
 4. Open the plugin’s settings to select the [features](/features) you want.

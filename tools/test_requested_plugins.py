@@ -11,7 +11,7 @@ def native_list(items):
 for name, attrs in {
     "android_utils": {"run_on_ui_thread": lambda fn, delay=0: None,
                       "OnClickListener": lambda fn: fn, "OnLongClickListener": lambda fn: fn, "R": lambda fn: fn},
-    "base_plugin": {"BasePlugin": object},
+    "base_plugin": {"BasePlugin": object, "HookFilter": Obj(ArgumentEqual=lambda *args: args)},
     "client_utils": {"RequestCallback": object},
     "java": {"jarray": None, "jbyte": int, "jclass": None, "dynamic_proxy": None, "jfloat": float, "jint": int,
              "cast": lambda type_, value: value},
@@ -468,8 +468,14 @@ for inset, scrubber_lift in ((0, 8), (14, 22), (32, 66)):
     assert bottom + 8 - inset >= 16
 assert video.symmetric_rail_bounds(720, 76, 628) == (92, 536)
 assert video.symmetric_rail_bounds(381, 14, 360) == (21, 339)
-assert video.popup_offsets(0, 0, 582, 249, 946, 84, 68, 318, 306, 12, 18) == (-117, -386, 306)
-assert video.popup_offsets(0, 30, 360, 300, 250, 40, 44, 220, 400, 8, 12) == (-172, -252, 200)
+assert video.vertical_media_popup(0, 30, 360, 500, 300, 250, 40, 44, 220, 400,
+                                  8, 12, False, constrain=True) == (-172, -252, 220, 200)
+assert video.vertical_media_popup(0, 0, 1300, 1000, 1120, 900, 44, 44,
+                                  400, 360, 8, 12, False) == (-232, -412, 400, 360)
+assert video.vertical_media_popup(0, 0, 1300, 1000, 1220, 60, 44, 44,
+                                  240, 360, 8, 12, True) == (-196, 8, 240, 360)
+assert video.vertical_media_popup(0, 0, 840, 420, 660, 364, 44, 44,
+                                  360, 380, 8, 12, False) is None
 assert video.side_popup_offsets(52, 0, 1100, 540, 910, 481, 44,
                                 320, 520, 6, 8, 2, 12) == (-326, -519, 320, 520)
 assert video.side_popup_offsets(52, 0, 1100, 540, 1020, 8, 44,
@@ -763,6 +769,53 @@ assert video.swipe_level(0.5, 300, 400, 0.02) == 0.02
 assert video.swipe_level(0.5, 300, 400, 0.0) == 0
 assert video.swipe_level(0.5, -300, 400, 0.0) == 1
 assert 0.5 < video.swipe_level(0.5, -30, 400, 0.0) < 0.7
+assert video.wide_media_layout(int, 915, 1292)
+assert video.wide_media_layout(int, 1292, 915)
+assert not video.wide_media_layout(int, 599, 1200)
+assert video.wide_media_layout(int, 600, 1200)
+assert video.wide_media_layout(int, 580, 360)
+assert not video.wide_media_layout(int, 1200, 0)
+assert not video.wide_media_layout(lambda n: 3 * n, 1080, 2400)
+tablet_layout = video.VideoSeekbarGestureInsets()
+tablet_layout.dp = int
+tablet_layout.header_height_stack = []
+tablet_layout.top_captions = []
+tablet_layout.outer = value_field(None)
+tablet_layout.background = value_field(None)
+tablet_layout.video_surface = tablet_layout.option = lambda _: True
+tablet_layout.photo_surface = lambda _: False
+tablet_layout.measure_spec = Obj(getSize=int)
+tablet_controls = Obj(height=0)
+tablet_layout.controls = value_field(Obj(getLayoutParams=lambda: tablet_controls))
+tablet_layout.fullscreen_control = lambda _: True
+tablet_compact = Obj(visibility=None)
+tablet_compact.setVisibility = lambda value: setattr(tablet_compact, "visibility", value)
+tablet_layout.compact_control = lambda _: tablet_compact
+for callback in ("set_landscape_header", "style_album_strip", "prepare_thumbnail_rail",
+                 "prepare_top_caption", "prepare_photo_header", "prepare_media_bookmark",
+                 "style_popup_rows", "style_video_shadows", "style_header_icons"):
+    setattr(tablet_layout, callback, lambda *_: None)
+for width, height, wide in ((915, 1292, True), (1292, 915, True), (410, 780, False)):
+    scale = video.media_layout_scale(int, width, height)
+    assert scale == (1.18 if wide else 1.0)
+    expected_header = int(video.COMPACT_HEADER_HEIGHT * scale) if wide else False
+    drawer = Obj(getMeasuredWidth=lambda: width, getMeasuredHeight=lambda: height)
+    param = Obj(args=(width, height), thisObject=drawer)
+    for is_video in (False, True):
+        tablet_layout.video_surface = lambda _: is_video
+        tablet_layout.photo_surface = lambda _: not is_video
+        tablet_layout.before_container_measure(param)
+        assert tablet_compact.visibility == (0 if wide and is_video else 8)
+        assert tablet_layout.header_height_stack.pop() == expected_header
+        tablet_layout.before_container_layout(param)
+        assert tablet_layout.header_height_stack.pop() == expected_header
+        if wide and is_video:
+            assert tablet_controls.height == int(
+                video.SCRUBBER_HEIGHT + (video.COMPACT_TOOLS_ROW_HEIGHT + 2 * video.COMPACT_VISIBLE_GAP) * scale
+                - video.SCRUBBER_TRANSPARENT_TAIL)
+        else:
+            assert tablet_controls.height == (video.VIDEO_CONTROLS_HEIGHT if is_video else 48)
+assert 1.0 < video.media_layout_scale(int, 700, 1100) < 1.18
 assert video.auto_video_orientation(1081, 1080) == 6
 assert video.auto_video_orientation(1080, 1081) == 7
 assert video.auto_video_orientation(1080, 1080) is None
@@ -845,13 +898,17 @@ try:
         orientation_test.finish_opening_landscape_controls(display_viewer, opening_drawer)
     assert opening_controls == [("setVideoPlayerControlVisible", True, False), ("toggleActionBar", True, False)]
     assert (row_state.visibility, row_state.alpha) == (0, 1.0) and opening_control_layouts == ["cancel", "layout"]
+    opening_frames.pop(0)()
+    assert len(opening_controls) == 2  # Rotation arrived before the fallback.
     orientation_test.release_video_orientation(display_viewer)
     display.animation = 4
     orientation_test.check_auto_fullscreen(display_viewer)
     assert len(opening_frames) == 1
-    orientation_test.release_video_orientation(display_viewer)
+    orientation_test.flags["auto_fullscreen"] = False
     opening_frames.pop(0)()
-    assert display.orientation == -1
+    assert display.orientation == -1 and orientation_test.opening_auto_rotation is None
+    orientation_test.release_video_orientation(display_viewer)
+    del orientation_test.flags["auto_fullscreen"]
 finally:
     display.animation = 0
     orientation_test.call = lambda *args: None
@@ -1026,8 +1083,53 @@ try:
     assert display.orientation == video.REVERSE_LANDSCAPE
     orientation_test.release_video_orientation(display_viewer)
     assert display.orientation == -1 and not sensor_callbacks
+    for open_enabled, switch_enabled in ((False, False), (False, True), (True, False), (True, True)):
+        orientation_test.flags.update(auto_fullscreen=open_enabled,
+                                      auto_fullscreen_on_switch=switch_enabled, orientation=False)
+        display.is_video, display.is_photo = True, False
+        display.video_id, display.w, display.h = 20, 1920, 1080
+        orientation_test.check_auto_fullscreen(display_viewer)
+        assert display.orientation == (video.SENSOR_LANDSCAPE if open_enabled else -1)
+        display.video_id, display.w, display.h = 21, 1080, 1920
+        orientation_test.check_auto_fullscreen(display_viewer)
+        assert display.orientation == ((7 if switch_enabled else video.SENSOR_LANDSCAPE) if open_enabled else -1)
+        display.video_id, display.w, display.h = 22, 1920, 1080
+        orientation_test.check_auto_fullscreen(display_viewer)
+        assert display.orientation == (video.SENSOR_LANDSCAPE if open_enabled or switch_enabled else -1)
+        assert not sensor_callbacks
+        orientation_test.release_video_orientation(display_viewer)
+        assert display.orientation == -1
+
+    orientation_test.flags.update(auto_fullscreen=False, auto_fullscreen_on_switch=False, orientation=True)
+    display.video_id, display.w, display.h = 23, 1920, 1080
+    orientation_test.check_auto_fullscreen(display_viewer)
+    sensor_callbacks[0].onSensorChanged(Obj(values=[-9.8, 0, 0]))
+    assert display.orientation == -1  # Initial reading must not turn a newly opened video.
+    sensor_callbacks[0].onSensorChanged(Obj(values=[0.1, 0.1, 9.8]))
+    sensor_callbacks[0].onSensorChanged(Obj(values=[-9.8, 0, 0]))
+    assert display.orientation == -1  # Flat or diagonal readings must not simulate physical rotation.
+    sensor_callbacks[0].onSensorChanged(Obj(values=[0, 9.8, 0]))
+    sensor_callbacks[0].onSensorChanged(Obj(values=[-9.8, 0, 0]))
+    assert display.orientation == video.REVERSE_LANDSCAPE
+    orientation_test.release_video_orientation(display_viewer)
+
+    # The device can already be aligned before the swipe, or be turned afterwards.
+    for aligned_first in (True, False):
+        orientation_test.flags.update(auto_fullscreen=False, auto_fullscreen_on_switch=False, orientation=True)
+        display.is_video, display.is_photo = True, False
+        display.video_id, display.w, display.h = 24, 1080, 1920
+        orientation_test.check_auto_fullscreen(display_viewer)
+        sensor_callbacks[0].onSensorChanged(Obj(values=[-9.8, 0, 0] if aligned_first else [0, 9.8, 0]))
+        assert display.orientation == -1
+        display.video_id, display.w, display.h = 25, 1920, 1080
+        orientation_test.check_auto_fullscreen(display_viewer)
+        assert display.orientation == (video.REVERSE_LANDSCAPE if aligned_first else -1)
+        sensor_callbacks[0].onSensorChanged(Obj(values=[-9.8, 0, 0]))
+        assert display.orientation == video.REVERSE_LANDSCAPE
+        orientation_test.release_video_orientation(display_viewer)
 finally:
     video_namespace["dynamic_proxy"] = original_proxy
+print("Passed independent open and switch rotation, initial sensor readings, and canceled open rotation")
 time_params = Obj(gravity=53, leftMargin=0, topMargin=15, rightMargin=12, bottomMargin=0, width=-2)
 time_alignment = []
 time_size = []
@@ -1045,8 +1147,12 @@ assert time_alignment == [51]
 plugin.restore_time(time_view)
 assert time_alignment == [51, 53] and time_params.rightMargin == 12
 compact_params = [Obj(leftMargin=0, rightMargin=0) for _ in range(3)]
-compact = Obj(getChildAt=lambda index: Obj(getLayoutParams=lambda: compact_params[index]),
-              getChildCount=lambda: len(compact_params))
+clock_params = Obj(width=0, height=0)
+compact_buttons = [Obj(getLayoutParams=lambda params=params: params, getPaddingTop=lambda: 0,
+                       getPaddingLeft=lambda: 0, getPaddingRight=lambda: 0, setPadding=lambda *_: None)
+                   for params in compact_params]
+compact_buttons[0].getChildAt = lambda _: Obj(getLayoutParams=lambda: clock_params)
+compact = Obj(getChildAt=compact_buttons.__getitem__, getChildCount=lambda: len(compact_buttons))
 size, left, right = plugin.layout_compact_controls(viewer, compact, 640, 24, 28)
 assert time_size[-1] == 12 and (time_params.leftMargin, time_params.width) == (62, 80)
 assert time_params.bottomMargin == 20
@@ -1057,6 +1163,13 @@ assert small_size < size and time_params.width == 60
 for button_size, play_left, fullscreen_right in ((size, left, right), (small_size, small_left, small_right)):
     assert (play_left + button_size // 2, fullscreen_right + button_size // 2) == (38, 42)
 assert time_params.leftMargin + time_params.width < 240 - compact_params[0].rightMargin - small_size
+large_size, large_left, large_right = plugin.layout_compact_controls(viewer, compact, 915, 36, 40, 1.18)
+assert large_size > size and time_size[-1] == 14
+assert video.compact_tools_bottom_gap(int, 1.0) == 10
+assert video.compact_tools_bottom_gap(int, 1.18) == 13
+assert time_params.bottomMargin == 24
+assert (large_left + large_size // 2, large_right + large_size // 2) == (50, 54)
+assert clock_params.width == clock_params.height == int(video.VIDEO_TIMER_ICON_SIZE * 1.18)
 plugin.restore_time(time_view)
 assert time_size[-1] == 14 and time_params.width == -2
 
@@ -1235,7 +1348,8 @@ assert deliver(560, 500, 1) and not volume_calls and device_audio.index == 9
 assert not deliver(560, 156, 0) and deliver(560, 168, 2)
 assert device_audio.index == 9 and not volume_calls
 assert deliver(560, 200, 2) and deliver(560, 239, 1)
-assert device_audio.index == 4 and ("volume", 4 / 15) in events and volume_calls == [7, 4]
+# This 800-pixel window uses its full height for volume sensitivity.
+assert device_audio.index == 7 and ("volume", 7 / 15) in events and volume_calls == [8, 7]
 assert swipe_haptics == [27]
 gesture_event_time += gesture.adjustment_tick_interval_ms
 assert not deliver(50, 230, 0) and deliver(50, 180, 2) and deliver(50, 177, 1)
@@ -1243,7 +1357,7 @@ assert swipe_haptics == [27, 27]
 kept = attributes.screenBrightness
 gesture.before_player_release(Obj(thisObject=media_viewer))
 gesture.before_image_index(Obj(thisObject=media_viewer, args=[1]))
-assert device_audio.index == 4 and attributes.screenBrightness == kept
+assert device_audio.index == 7 and attributes.screenBrightness == kept
 gesture.leave_adjustments(media_viewer)
 assert device_audio.index == 9 and attributes.screenBrightness == -1.0 and gesture.volume_session is None
 
@@ -1724,13 +1838,31 @@ def gear_slider(_, *args):
 
 
 popup.make_gear_quality_slider = gear_slider
-capsule = PopupChild()
-popup.make_gear_speed_slider = lambda native: capsule if native is slider else None
+speed_progress = Obj(value=0.3)
+slider.getValue = lambda: speed_progress.value
+popup.native_speed_stops = value_field((0.0, 0.5, 1.0))
+speed_capsules = []
+
+def build_speed_capsule(native):
+    assert native is slider
+    capsule = PopupChild()
+    capsule.setTag = lambda tag: setattr(capsule, "tag", tag)
+    capsule.getTag = lambda: capsule.tag
+    speed_capsules.append(capsule)
+    return capsule
+
+popup.make_gear_speed_slider = build_speed_capsule
 popup.call = lambda _, *args: gear_commits.append(args)
 popup.prepare_gear_sliders(gear_viewer)
+capsule = speed_capsules[0]
+popup.prepare_gear_sliders(gear_viewer)
+assert speed_capsules == [capsule]
 assert gear_rails[0][:2] == (["自动", "480p", "720p", "原画 1080p"], 2)
 assert not popup.prepare_gear_quality(gear_viewer) and len(gear_rails) == 1
 assert gear_popup.rows[0] is capsule and slider.parent is None and speed_gap.parent is None
+speed_progress.value = 0.5
+popup.prepare_gear_sliders(gear_viewer)
+assert len(speed_capsules) == 2 and gear_popup.rows[0] is speed_capsules[-1]
 gear_rails[0][2](3)
 assert gear_commits == [("chooseQuality", 0)]
 quality_player.getQualitiesCount = lambda: 0
@@ -1780,6 +1912,9 @@ class SliderWidget:
     def getLayoutParams(self):
         return self.params
 
+    def getPaddingLeft(self):
+        return self.Padding[0]
+
     def performHapticFeedback(self, value):
         self.haptics.append(value)
 
@@ -1792,9 +1927,9 @@ class SliderWidget:
 popup.linear_layout = popup.text_view = popup.frame_layout = popup.view_type = SliderWidget
 popup.pill_background = popup.gear_seek = SliderWidget
 popup.linear_params = lambda width, height, *args: Obj(width=width, height=height)
-popup.frame_params = lambda *args: Obj()
+popup.frame_params = lambda width, height, *_: Obj(width=width, height=height)
 popup.rect = lambda *args: args
-popup.gear_seek_listener = lambda callback: Obj(apply=callback)
+popup.gear_seek_listener = lambda callback, *_: Obj(apply=callback)
 popup.gear_layout_listener = lambda callback: callback
 popup.gear_touch_listener = object
 popup.sdk, popup.haptic = 35, Obj(SEGMENT_TICK=26, SEGMENT_FREQUENT_TICK=27)
@@ -1839,38 +1974,32 @@ assert not quality_picks and quality_bar.Progress == 1400
 quality_bar.OnSeekBarChangeListener.apply(True, 0.4)
 assert quality_body.children[1].Right == 129 and quality_picks == [1] and quality_bar.haptics == [26]
 duplicate_quality = video.VideoSeekbarGestureInsets.make_gear_quality_slider(
-    popup, None, ["自动", "1080p", "原画 1080p"], 2, quality_picks.append)
-assert duplicate_quality.children[0].children[1].Text == "原画 1080p"
+    popup, None, ["自动", "1080p", "原画 1920p"], 2, quality_picks.append)
+assert duplicate_quality.children[0].children[1].Text == "原画"
 assert [view.Text for view in duplicate_quality.children[1].children if "Text" in vars(view)] == ["自动", "1080p", "原画"]
-assert [view.Text for view in quality_body.children if "Text" in vars(view)][-1] == "原画 1080p"
+assert [view.Text for view in quality_body.children if "Text" in vars(view)][-1] == "原画"
 fixed_quality = video.VideoSeekbarGestureInsets.make_gear_quality_slider(popup, None, ["原画 1080p"], 0, None)
 assert len(fixed_quality.children) == 2 and fixed_quality.children[-1].BackgroundColor == video.MENU_DIVIDER_COLOR
-assert [label.Text for label in fixed_quality.children[0].children] == ["画质", "1080p"]
-mode_picks = []
-mode_row = popup.make_gear_capsule(None, "Playback mode", (0.0, 0.5, 1.0),
-    ("Continuous play", "Loop", "Stop after this"), 0.5, None,
-    lambda final, _, point: mode_picks.append(point) if final else None, discrete=True)
-mode_body, = mode_row.children
-mode_labels = [view for view in mode_body.children if "Text" in vars(view)]
-mode_body.layout_callback(220)
-assert len(mode_body.children) == 10
-mode_track = mode_body.children[0]
-assert mode_track.Background.Color == video.jint(0x42FFFFFF)
-assert mode_track.Background.CornerRadius == 9
-assert mode_track.params.topMargin == (32 - 18) // 2
-assert mode_body.children[1].Background.Color == video.SLIDER_ACTIVE
-assert mode_body.children[1].params.width == 106
-for first, second in zip(mode_labels, mode_labels[1:]):
-    first_right = first.TranslationX + first.PivotX * (1.0 + first.ScaleX)
-    second_left = second.TranslationX + second.PivotX * (1.0 - second.ScaleX)
-    assert first_right <= second_left
-mode_body.children[-1].OnSeekBarChangeListener.apply(False, 0.93)
-assert not mode_picks
-mode_body.children[-1].OnSeekBarChangeListener.apply(True, 0.93)
-assert mode_picks == [2]
-mode_labels[0].OnClickListener(mode_labels[0])
-assert mode_picks == [2, 0] and sum(label.Selected for label in mode_labels) == 1
-assert mode_body.children[-1].ContentDescription == "Playback mode Continuous play"
+assert [label.Text for label in fixed_quality.children[0].children] == ["画质", "原画"]
+header_transition = video.VideoSeekbarGestureInsets()
+header_transition.dp, header_transition.header_height_stack = int, []
+header_transition.option = header_transition.video_surface = lambda _: True
+header_transition.measure_spec = Obj(EXACTLY=1, makeMeasureSpec=lambda size, mode: size)
+header_transition.align_header_buttons = lambda _: None
+header_container = Obj(getMeasuredWidth=lambda: 1280, getMeasuredHeight=lambda: 720,
+                       getWidth=lambda: 1280, getHeight=lambda: 720)
+header_frames = []
+header_view = Obj(getWidth=lambda: 1100, getHeight=lambda: 55, getLeft=lambda: 8, getTop=lambda: 26,
+                  measure=lambda width, height: header_frames.append(
+                      (header_transition.header_height_stack[-1], width, height)),
+                  layout=lambda *bounds: header_frames.append(bounds))
+header_rail = Obj(container=header_container, viewer=object(), wide_layout=True,
+                  right_reservation=180, reserved_views=((header_view, 0),))
+header_transition.measure_thumbnail_side_insets = lambda *args: setattr(header_rail, "right_reservation", 160)
+header_transition.layout_thumbnail_slide_frame(header_rail, 0.4)
+expected_header_height = int(video.COMPACT_HEADER_HEIGHT * video.media_layout_scale(int, 1280, 720))
+assert header_frames == [(expected_header_height, 1120, 55), (8, 26, 1128, 81)]
+assert not header_transition.header_height_stack
 
 
 def thumbnail_message(dialog, *, account=0, msg_id=1, group=0, photo=True, video=False):
@@ -1919,6 +2048,15 @@ assert video.thumbnail_dimensions(int, 88, True, 640) == (88, 66)
 assert video.thumbnail_dimensions(int, 184, True, 440) == (128, 96)
 assert video.thumbnail_dimensions(int, 184, False, 360) == (146, 175)
 bookmarks = video.VideoSeekbarGestureInsets()
+bookmarks.flags = {"bookmarks": False}
+bookmarks.active = True
+bookmarks.bookmark_items = []
+bookmarks.header_menu = value_field(None)
+bookmarks.prepare_media_bookmark(Obj(), True)
+bookmarks.track_bookmark_chat(Obj())
+bookmarks.before_bookmark_chat_action(Obj(args=[video.CHAT_SAVE_MESSAGE_ID]))
+assert not bookmarks.bookmark_items
+bookmarks.flags["bookmarks"] = True
 for original, expected in (("今天 15:20, DC4", "今天 15:20"), ("15:20, DC12", "15:20"),
                            ("15:20 UTC", "15:20 UTC"), (None, None)):
     label = Obj(args=[original, False])
@@ -2103,6 +2241,7 @@ assert bookmarks.chat_bookmark_bounds(bubble) is None
 bubble.getMessageObject = lambda: first_pic
 bubble.getDelegate = lambda: None
 bubble.getEventX, bubble.getEventY = lambda event: event.x, lambda event: event.y
+bubble.isInsideBackground = lambda *_: False
 bubble.performHapticFeedback = lambda _: None
 bookmarks.bookmark_press, bookmarks.caption_tap_timeout = None, 500
 bookmarks.haptic, bookmarks.boolean = Obj(LONG_PRESS=0), bool
@@ -2116,10 +2255,22 @@ touch_namespace["run_on_ui_thread"] = lambda cb, delay: callbacks.append(cb)
 
 def touch_bookmark(action, x=176, y=42):
     arguments = [Obj(getActionMasked=lambda: action, x=x, y=y)]
-    bookmarks.touch_chat_bookmark(Obj(thisObject=bubble, args=arguments, setResult=lambda _: None))
+    result = []
+    bookmarks.touch_chat_bookmark(Obj(thisObject=bubble, args=arguments, setResult=result.append))
+    return result == [True]
 
 
 try:
+    for x, y in ((136, 42), (200, 42), (176, 0), (176, 61)):
+        assert touch_bookmark(0, x, y) and touch_bookmark(1, x, y)
+        callbacks.pop()()
+    assert clicks == [False] * 4
+    clicks.clear()
+    for x, y in ((135, 42), (201, 42), (176, -1), (176, 62), (176, 64), (176, 80)):
+        assert not touch_bookmark(0, x, y)
+    bubble.isInsideBackground = lambda x, _: x < 152
+    assert not touch_bookmark(0, 148, 42)
+    assert not callbacks
     touch_bookmark(0)
     touch_bookmark(1)
     callbacks.pop()()
@@ -2470,10 +2621,12 @@ def make_preview_player(pause_other, audio_disabled):
     return native_preview_player
 
 library_plugin.library_player_type = make_preview_player
-preview_host = Obj(addView=lambda *_: None)
-start_preview = video.LibraryVideoPreview(Obj(getFragmentView=lambda: preview_host), preview_host, -100, 1, 101,
-                                         ("file:video", 32, 24000, 1.5))
-library_plugin.start_library_preview(start_preview, Obj(getContext=lambda: None))
+preview_overlays = []
+preview_host = Obj()
+start_preview = video.LibraryVideoPreview(Obj(), preview_host, -100, 1, 101, ("file:video", 32, 24000, 1.5))
+start_cell = Obj(getContext=lambda: None, getOverlay=lambda: Obj(add=preview_overlays.append))
+library_plugin.start_library_preview(start_preview, start_cell)
+assert preview_overlays == [start_preview.frame] and start_preview.cell is start_cell
 assert preview_start == [("opaque", False), ("create", False, True), ("delegate", "delegate"), ("texture", preview_output),
                          ("prepare", "file:video", "other", 0, 32), ("seek", 24000), ("speed", 1.5), ("playing", True)]
 
@@ -2484,8 +2637,9 @@ preview_list = Obj(isShown=lambda: True, getScrollState=lambda: 0)
 playing_preview = library_plugin.library_preview = video.LibraryVideoPreview(
     preview_fragment, preview_list, -100, 1, 101, ("file:video", 0, 24000, 1.5))
 playing_preview.player = Obj(releasePlayer=lambda _: preview_events.append("released"))
-playing_preview.frame = Obj(getParent=lambda: Obj(removeView=preview_events.append))
-playing_preview.cell = Obj(getMessageObject=lambda: other_chat, getParent=lambda: preview_list)
+playing_preview.frame = Obj()
+playing_preview.cell = Obj(getMessageObject=lambda: other_chat, getParent=lambda: preview_list,
+                           getOverlay=lambda: Obj(remove=preview_events.append))
 library_plugin.library_return = None
 library_plugin.update_library_preview(playing_preview)
 assert library_plugin.library_preview is None and preview_events == ["released", playing_preview.frame]
@@ -2495,15 +2649,14 @@ scroll_state = Obj(value=1)
 scrolling_preview = library_plugin.library_preview = video.LibraryVideoPreview(
     preview_fragment, preview_list, -100, 1, 101, ("file:video", 0, 24000, 1.5))
 preview_list.getScrollState = lambda: scroll_state.value
-scrolling_preview.cell = Obj(getMessageObject=lambda: first_pic, getParent=lambda: preview_list)
+scrolling_preview.cell = Obj(getMessageObject=lambda: first_pic, getParent=lambda: preview_list,
+                             getLocalVisibleRect=lambda _: True)
 scrolling_preview.player = Obj(setPlayWhenReady=lambda value: scroll_events.append(("playing", value)))
-scrolling_preview.frame = Obj(setVisibility=lambda value: scroll_events.append(("visibility", value)))
-library_plugin.update_library_preview(scrolling_preview)
-library_plugin.update_library_preview(scrolling_preview)
-assert scroll_events == [("visibility", 4), ("playing", False)]
-scroll_state.value = 0
-library_plugin.update_library_preview(scrolling_preview)
-assert scroll_events[-2:] == [("visibility", 0), ("playing", True)]
+scrolling_preview.frame = Obj(getVisibility=lambda: 0, setVisibility=lambda value: scroll_events.append(("visibility", value)))
+preview_list.isChangeColumnsAnimation = lambda: False
+for scroll_state.value in (1, 2, 0):
+    library_plugin.update_library_preview(scrolling_preview)
+assert not scroll_events  # A visible tile keeps playing while dragged or settling.
 library_plugin.library_preview = None
 
 preview_rects = []
@@ -2515,17 +2668,21 @@ library_plugin.measure_spec = Obj(EXACTLY=1, makeMeasureSpec=lambda size, _: siz
 library_plugin.library_cell_image = value_field(Obj(getImageX=lambda: 2, getImageY=lambda: 3,
                                                    getImageWidth=lambda: 98, getImageHeight=lambda: 96,
                                                    getRoundRadius=lambda _: [18, 1, 4, 1]))
-preview_bounds = Obj()
-bounded_preview = video.LibraryVideoPreview(preview_fragment, Obj(getPaddingTop=lambda: 20,
-    getHeight=lambda: 400, getPaddingBottom=lambda: 0), -100, 1, 101, None)
-bounded_preview.frame = Obj(getLayoutParams=lambda: preview_bounds, measure=lambda *_: None,
-    layout=lambda *args: preview_rects.append(("layout", args)),
-    setTranslationX=lambda value: preview_rects.append(("x", value)),
-    setTranslationY=lambda value: preview_rects.append(("y", value)),
-    setClipBounds=lambda value: preview_rects.append(("clip", value)))
+bounded_preview = video.LibraryVideoPreview(preview_fragment, library_grid, -100, 1, 101, None)
+bounded_preview.frame = Obj(getMeasuredWidth=lambda: 0, getMeasuredHeight=lambda: 0, measure=lambda *_: None,
+                            layout=lambda *args: preview_rects.append(args))
 bounded_cell = Obj(getX=lambda: 10, getY=lambda: 10, getWidth=lambda: 102, getHeight=lambda: 104)
 assert video.VideoSeekbarGestureInsets.position_library_preview(library_plugin, bounded_preview, bounded_cell)
-assert preview_rects == [("layout", (0, 0, 98, 96)), ("x", 17), ("y", 19), ("clip", (0, 7, 98, 96))]
+bounded_cell.getY = lambda: 270
+assert video.VideoSeekbarGestureInsets.position_library_preview(library_plugin, bounded_preview, bounded_cell)
+assert preview_rects == [(2, 3, 100, 99)]  # Only tile-local geometry determines the preview bounds.
+preview_measures = []
+bounded_preview.frame.getMeasuredWidth = lambda: 98
+bounded_preview.frame.getMeasuredHeight = lambda: 96
+bounded_preview.frame.measure = lambda *args: preview_measures.append(args)
+bounded_preview.geometry = None  # A video format change keeps the same tile bounds.
+assert video.VideoSeekbarGestureInsets.position_library_preview(library_plugin, bounded_preview, bounded_cell)
+assert preview_measures == [(98, 96)]
 
 bounded_cell.getParent, bounded_cell.getMessageObject = lambda: library_grid, lambda: first_pic
 bounded_cell.getY = lambda: 126
@@ -2538,16 +2695,18 @@ library_plugin.library_tabs = value_field(None)
 library_plugin.center_media_library_row(library_grid, 101, object())
 assert library_scroll[-1] == ("scroll", 0, -29)
 
-marker_events, root_children, overlay_children = [], [], []
+marker_events, overlay_children, rebound_overlay = [], [], []
 library_grid.isChangeColumnsAnimation = lambda: False
 marker = Obj(visibility=4, setImageResource=lambda resource: marker_events.append(("icon", resource)),
              setScaleType=lambda _: None, setColorFilter=lambda _: None, setBackground=lambda _: None,
-             setImportantForAccessibility=lambda _: None, setPadding=lambda *_: None, measure=lambda *_: None,
+             setImportantForAccessibility=lambda _: None, setTranslationZ=lambda _: None,
+             setPadding=lambda *_: None, measure=lambda *_: None,
              getVisibility=lambda: marker.visibility, setVisibility=lambda value: setattr(marker, "visibility", value),
              layout=lambda *args: marker_events.append(("position", args)))
 marker_overlay = Obj(add=overlay_children.append, remove=overlay_children.remove)
-marker_host = Obj(getContext=lambda: None, getOverlay=lambda: marker_overlay, addView=root_children.append)
-marker_fragment = Obj(getFragmentView=lambda: marker_host)
+bounded_cell.getOverlay = lambda: marker_overlay
+library_grid.getContext = lambda: None
+marker_fragment = Obj()
 marker_route = library_plugin.library_return = Obj(fragment=marker_fragment, selection=None, selection_cell=None,
     focus_geometry=(library_grid, None, 300, (62, 350), 101), key=(-100, first_pic.getId()))
 library_plugin.image_view = lambda _: marker
@@ -2556,11 +2715,11 @@ library_plugin.fit_center = object()
 library_plugin.round_background = lambda *_: None
 library_plugin.weak_reference = lambda value: Obj(get=lambda: value)
 library_plugin.install_library_selection(marker_route)
-assert overlay_children == [marker] and not root_children and marker.visibility == 4
+assert not overlay_children and marker.visibility == 4
 marker_update = Obj(thisObject=library_grid)
 library_plugin.update_library_selection(marker_update)
-assert marker_events == [("icon", 12), ("position", (87, 139, 111, 163))] and marker.visibility == 0
-marker_host.addView(object())  # The video preview is added after the indicator.
+assert marker_events == [("icon", 12), ("position", (72, 7, 96, 31))] and marker.visibility == 0
+bounded_cell.getY = lambda: 154
 library_plugin.update_library_selection(marker_update)
 assert len(marker_events) == 2 and overlay_children == [marker] and marker.visibility == 0
 
@@ -2572,11 +2731,13 @@ library_plugin.update_library_selection(marker_update)
 assert marker.visibility == 4
 rebound = Obj(getY=lambda: 150, getX=lambda: 12, getWidth=lambda: 102, getHeight=lambda: 104,
               getParent=lambda: library_grid, getMessageObject=lambda: first_pic)
+rebound.getOverlay = lambda: Obj(add=rebound_overlay.append, remove=rebound_overlay.remove)
 library_plugin.track_library_selection_cell(Obj(thisObject=library_adapter, args=[Obj(itemView=rebound), 118]))
 library_plugin.update_library_selection(marker_update)
-assert marker_events[-1] == ("position", (89, 163, 113, 187)) and marker.visibility == 0
+assert len(marker_events) == 2 and marker.visibility == 0
+assert rebound_overlay == [marker] and not overlay_children
 library_plugin.remove_library_selection(marker_route)
-assert not overlay_children and marker_route.selection is None
+assert not rebound_overlay and marker_route.selection is None
 
 returned = []
 saved_chat_position = object()
@@ -2989,15 +3150,97 @@ rail = Obj(cells={0: Obj(onDetachedFromWindow=lambda: unloaded.append("detached"
 popup.drop_thumbnail_cells(rail, range(1, 2))
 assert unloaded == ["detached"] and list(rail.cells) == [1]
 edges = []
-popup.on_thumbnail_edge = lambda viewer, index, direction: edges.append((viewer, index, direction))
+popup.on_thumbnail_edge = lambda viewer, index, direction: (edges.append((viewer, index, direction)) or True)
 rail.viewer, rail.source, rail.dirty = viewer, (None, 50), False
 rail.provisional = False
-rail.position, rail.height, rail.viewport, rail.extent = 180, 220, 220, 1000
+rail.prefetch_check = None
+rail.position, rail.height, rail.viewport, rail.extent = 180, 220, 220, 1200
 popup.prefetch_thumbnail_edge(rail, -1)
 popup.prefetch_thumbnail_edge(rail, 1)
 rail.position = 570
 popup.prefetch_thumbnail_edge(rail, 1)
 assert edges == [(viewer, 0, "older"), (viewer, 49, "newer")]
+popup.thumbnail_rail = rail
+popup.thumbnail_scroll_limits = lambda *_: (0, 780)
+rail.position, rail.collapsed, rail.follow_selection = 0, False, True
+popup.move_thumbnail_rail(rail, -1)
+assert edges[-1] == (viewer, 0, "older") and not rail.follow_selection
+edges.clear()
+rail.prefetch_check = None
+popup.continue_sidebar_page(viewer, "newer")
+popup.continue_sidebar_page(viewer, "older")
+assert edges == [(viewer, 0, "older")]
+rail.position, rail.extent = 180, 1500
+popup.prefetch_thumbnail_edge(rail, 1)
+assert len(edges) == 1
+popup.prefetch_thumbnail_edge(rail, 1, velocity=1800)
+assert edges[-1] == (viewer, 49, "newer") and len(edges) == 2
+popup.prefetch_thumbnail_edge(rail, 1, velocity=1800)
+assert len(edges) == 2
+
+# A fling should resume from the old visible edge, without jumping into a newly appended page.
+rail_motion = video.VideoSeekbarGestureInsets()
+rail_motion.dp = int
+rail_motion.prefetch_thumbnail_edge = lambda *_: None
+rail_motion.thumbnail_visible_range = lambda _: range(1)
+rail_motion.schedule_thumbnail_window = lambda _: None
+rail_motion.schedule_thumbnail_warmup = lambda _: None
+rail_motion.thumbnail_scroll_limits = lambda rail, _: (0, rail.limit)
+motion_container = Obj(postInvalidateOnAnimation=lambda: None, invalidate=lambda: None, getHeight=lambda: 220)
+motion = rail_motion.thumbnail_rail = video.ThumbnailRail(viewer, None, motion_container, (40, 80))
+motion.height, motion.position, motion.limit, motion.collapsed = 220, 980, 1000, True
+scroller_state = Obj(position=1050, arguments=None)
+motion.scroller = Obj(fling=lambda *args: setattr(scroller_state, "arguments", args),
+                      computeScrollOffset=lambda: True, getCurrY=lambda: scroller_state.position,
+                      getCurrVelocity=lambda: 900, isFinished=lambda: False)
+rail_motion.fling_thumbnail_rail(motion, 900)
+assert scroller_state.arguments[-1] > motion.limit
+draw_motion = Obj(thisObject=motion_container)
+rail_motion.draw_thumbnail_rail(draw_motion)
+assert motion.position == 1000 and motion.fling_offset == -50
+motion.limit, scroller_state.position = 1600, 1065
+rail_motion.draw_thumbnail_rail(draw_motion)
+assert motion.position == 1015 and motion.fling_offset == -50
+motion.pending_offset = 1215  # Prepending has shifted the same visible anchor.
+motion.touch = (500, 950, 455, 1000, 300, True)
+rail_motion.layout_thumbnail_rail(viewer, motion_container)
+assert motion.position == 1215 and motion.fling_offset == 150
+assert motion.touch == (455, 1215, 455, 1000, 300, True)
+
+class ReadingField:
+    def __init__(self, name):
+        self.name = name
+
+    def get(self, obj):
+        return getattr(obj, self.name)
+
+    getBoolean = getInt = getLong = get
+
+    def setBoolean(self, obj, value):
+        setattr(obj, self.name, value)
+
+sidebar_requests = []
+sidebar_viewer = Obj(isVisible=lambda: True, loading=False, searching=False, filtered=False, from_library=True,
+                     start=12, total=200, merged_total=0, ends=[False, True], kind=0, tag=None, account=0, guid=44,
+                     dialog=-100, merged=0, topic=0, provider=None)
+popup.thumbnail_page_loading, popup.searching_album, popup.thumbnail_filtered = map(
+    ReadingField, ("loading", "searching", "filtered"))
+popup.thumbnail_from_library, popup.thumbnail_start, popup.thumbnail_ends = map(
+    ReadingField, ("from_library", "start", "ends"))
+popup.thumbnail_counts = tuple(map(ReadingField, ("total", "merged_total")))
+popup.thumbnail_media_kind, popup.thumbnail_media_tag, popup.thumbnail_account, popup.thumbnail_viewer_guid = map(
+    ReadingField, ("kind", "tag", "account", "guid"))
+popup.viewer_dialogs = tuple(map(ReadingField, ("dialog", "merged", "topic")))
+popup.viewer_provider = ReadingField("provider")
+popup.album_messages = value_field(native_list([thumbnail_message(-100, msg_id=120), thumbnail_message(-100, msg_id=110)]))
+popup.thumbnail_media_controller = Obj(getInstance=lambda _: Obj(loadMedia=lambda *args: sidebar_requests.append(args)))
+for before, expected_bounds in ((False, (110, 0)), (True, (0, 120))):
+    sidebar_viewer.loading = False
+    popup.prefetch_native_thumbnail_page(sidebar_viewer, before)
+    assert sidebar_viewer.loading and sidebar_requests[-1][2:4] == expected_bounds
+    count = len(sidebar_requests)
+    popup.prefetch_native_thumbnail_page(sidebar_viewer, before)
+    assert len(sidebar_requests) == count
 
 first_layout = []
 native_strip = Obj(visibility=0)
@@ -3010,6 +3253,7 @@ gallery_viewer = Obj(current=strict_current, index=0, primary=-100, merged=0, is
                      getCurrentMessageObject=lambda: gallery_viewer.current, getCurrentIndex=lambda: gallery_viewer.index)
 first_images = native_list([strict_current])
 rail_plugin = video.VideoSeekbarGestureInsets()
+rail_plugin.on_thumbnail_edge = lambda *_: True
 rail_plugin.active, rail_plugin.dp = True, int
 rail_storage = {"thumbnail_rail_collapsed_0_-100": False, "thumbnail_rail_collapsed_0_-101": False}
 rail_plugin.get_setting = rail_storage.get
@@ -3172,7 +3416,7 @@ rail_plugin.action_bar = value_field(Obj(getParent=lambda: drawer, getLayoutPara
 rail_plugin.window = value_field(None)
 rail_plugin.compact_control = lambda _: Obj(getVisibility=lambda: 0)
 vertical_rail = video.ThumbnailRail(gallery_viewer, None, drawer, (88, 66))
-vertical_rail.landscape = True
+vertical_rail.landscape = vertical_rail.wide_layout = True
 rail_plugin.measure_thumbnail_side_insets(gallery_viewer, drawer, vertical_rail, 650, 400)
 assert (vertical_rail.top, vertical_rail.height, vertical_rail.left) == (0, 400, 534)
 assert vertical_rail.status_height == 36
@@ -3180,6 +3424,11 @@ assert vertical_rail.right_reservation == 116
 assert (bar_frame.rightMargin, control_frame.rightMargin) == (120, 116)
 rail_plugin.measure_thumbnail_side_insets(gallery_viewer, drawer, vertical_rail, 650, 400)
 assert (bar_frame.rightMargin, control_frame.rightMargin) == (120, 116)
+vertical_rail.landscape = False
+rail_plugin.measure_thumbnail_side_insets(gallery_viewer, drawer, vertical_rail, 650, 930)
+assert (vertical_rail.top, vertical_rail.height) == (0, 930)
+assert (bar_frame.rightMargin, control_frame.rightMargin) == (120, 116)
+vertical_rail.landscape = True
 for width, reservation in ((100, 128), (61, 89)):
     vertical_rail.drag_width = width
     rail_plugin.measure_thumbnail_side_insets(gallery_viewer, drawer, vertical_rail, 650, 400)
@@ -3193,6 +3442,10 @@ rail_clock = rail_namespace["monotonic"]
 slide_frames = []
 drawer.postOnAnimation = slide_frames.append
 drawer.requestLayout = lambda: None
+drawer.isLayoutRequested = lambda: False
+drawer.postInvalidateOnAnimation = lambda: None
+rail_plugin.layout_thumbnail_slide_frame = lambda rail, previous: rail_plugin.measure_thumbnail_side_insets(
+    gallery_viewer, drawer, rail, 650, 400)
 rail_plugin.thumbnail_rail = vertical_rail
 rail_plugin.animate_thumbnail_slide(vertical_rail, vertical_rail.slide_motion)
 try:
@@ -3205,7 +3458,7 @@ try:
 finally:
     rail_namespace["monotonic"] = rail_clock
     drawer.postOnAnimation = lambda _: None
-vertical_rail.landscape = False
+vertical_rail.landscape = vertical_rail.wide_layout = False
 vertical_rail.drag_width = 100
 rail_plugin.measure_thumbnail_side_insets(gallery_viewer, drawer, vertical_rail, 360, 720)
 assert (bar_frame.rightMargin, control_frame.rightMargin) == (4, 0)
@@ -3250,12 +3503,12 @@ portrait_rail.extent, portrait_rail.position = 900, 10
 mask_operations.clear()
 rail_plugin.draw_thumbnail_rail(Obj(thisObject=drawer, args=[canvas]))
 assert rail_plugin.thumbnail_fade == (False, 396, 32)
-portrait_rail.landscape, portrait_rail.status_height = True, 36
+portrait_rail.wide_layout, portrait_rail.status_height = True, 36
 rail_plugin.measure_thumbnail_rail_height(gallery_viewer, drawer)
 assert (portrait_rail.top, portrait_rail.height) == (0, 800)
 rail_plugin.draw_thumbnail_rail(Obj(thisObject=drawer, args=[canvas]))
 assert rail_plugin.thumbnail_fade == (False, 800, 36)
-portrait_rail.landscape = False
+portrait_rail.wide_layout = False
 portrait_rail.bottom_docked = True
 portrait_rail.span, portrait_rail.left, portrait_rail.position = 360, 0, 0
 portrait_rail.tile_width = portrait_rail.tile_height = 64
@@ -3361,6 +3614,7 @@ divider, = divider_draws
 assert (divider[0] + divider[2]) / 2 == first[0] + first[2] / 2
 assert (divider[1] + divider[3]) / 2 == (first[1] + first[3] + second[1]) / 2
 portrait_rail.selected = first_pic
+portrait_rail.selected_offset = portrait_rail.entries[0][0]
 divider_draws.clear()
 receiver_draws.clear()
 rail_plugin.thumbnail_outline = Obj(setStrokeWidth=lambda _: None)
@@ -3443,16 +3697,19 @@ assert not rail_plugin.route_thumbnail_touch(gallery_viewer, drawer, event, 0)
 bottom_rail.ready, bottom_rail.safe_bottom = True, 20
 drawer.getHeight = lambda: 800
 handle_position = Obj(x=0, y=0)
-bottom_rail.handle = Obj(getVisibility=lambda: 0,
+handle_writes = []
+bottom_rail.handle = Obj(getVisibility=lambda: 0, getLeft=lambda: 0, getTop=lambda: 0,
     getX=lambda: handle_position.x, getY=lambda: handle_position.y,
     getWidth=lambda: 44, getHeight=lambda: 24, getMeasuredWidth=lambda: 44, getMeasuredHeight=lambda: 24,
     setX=lambda x: setattr(handle_position, "x", x), setY=lambda y: setattr(handle_position, "y", y),
-    setAlpha=lambda _: None, setPressed=lambda _: None)
+    setAlpha=handle_writes.append, setPressed=lambda _: None)
 bottom_rail.handle_icon = Obj(setRotation=lambda _: None,
     setTranslationX=lambda x: setattr(handle_position, "icon_x", x),
     setTranslationY=lambda y: setattr(handle_position, "icon_y", y))
 rail_plugin.sync_thumbnail_handle(bottom_rail)
 assert (handle_position.x, handle_position.y, handle_position.icon_x, handle_position.icon_y) == (158, 679, 0, 0)
+rail_plugin.sync_thumbnail_handle(bottom_rail)
+assert handle_writes == [bottom_rail.alpha]
 bottom_rail.collapsed, bottom_rail.slide = True, 1.0
 rail_plugin.sync_thumbnail_handle(bottom_rail)
 assert (handle_position.x, handle_position.y, handle_position.icon_x, handle_position.icon_y) == (158, 756, 0, 7)
@@ -3469,6 +3726,7 @@ assert (handle_position.x, handle_position.icon_x, handle_position.icon_y) == (3
 side_rail.collapsed, side_rail.slide = False, 0.0
 rail_plugin.sync_thumbnail_handle(side_rail)
 assert (handle_position.x, handle_position.icon_x, handle_position.icon_y) == (220, 0, 0)
+bottom_rail.handle_geometry = None  # The test reuses one mock handle across two rails.
 rail_plugin.sync_thumbnail_handle(bottom_rail)
 assert rail_plugin.maximum_thumbnail_bottom_height(320, 640) == 106
 assert rail_plugin.maximum_thumbnail_bottom_height(420, 920) == 128
@@ -3540,6 +3798,13 @@ try:
     retry_plugin.thumbnail_failure = None
     retry()
     assert retry_queue == ["layout"]
+    for index in range(4):
+        retry_plugin.fail_thumbnail_rail(gallery_viewer, retry_container, RuntimeError("unsupported"))
+    assert len(retry_queue) == 4  # Three delayed retries and the earlier layout.
+    retry_plugin.option = lambda _: True
+    retry_plugin.update_thumbnail_rail = lambda *_: retry_queue.append("rebuild")
+    retry_plugin.prepare_thumbnail_rail(gallery_viewer, retry_container, 360, 800, True)
+    assert "rebuild" not in retry_queue
 finally:
     retry_namespace["run_on_ui_thread"] = retry_runner
 
@@ -3579,6 +3844,8 @@ landscape_drawer.flags = 0x701
 landscape.sync_media_status_bar(landscape_viewer)
 assert landscape_drawer.flags == 0x701 and status_events[-1] == ("hide", 1)
 landscape_drawer.getWidth = lambda: 1280
+landscape_drawer.getHeight = lambda: 700
+landscape_bar.getParent = lambda: landscape_drawer
 landscape_bar.left = 65
 landscape_bar.getLeft = lambda: landscape_bar.left
 landscape_bar.getRight = lambda: landscape_bar.left + 1115
@@ -3610,17 +3877,16 @@ header_fullscreen = header_control(1040, 44)
 landscape.compact_control = lambda _: Obj(getVisibility=lambda: 0)
 landscape.playback_control = lambda _: header_play
 landscape.fullscreen_control = lambda _: header_fullscreen
-for _ in range(2):
+landscape.scrubber_margins = lambda *_: (30, 30)
+for footer in (header_controls, None):
+    landscape.controls = value_field(footer)
     landscape.align_header_buttons(landscape_viewer)
-    assert (back.translation, header_menu.translation) == (60.0, -129.0)
-landscape_bar.left, header_menu.left = 0, 1119
-landscape_drawer.getPaddingLeft, landscape_drawer.getPaddingRight = lambda: 0, lambda: 65
-landscape.controls = value_field(None)
-landscape.align_header_buttons(landscape_viewer)
-assert (back.translation, header_menu.translation) == (19.0, -122.0)
+    assert (back.getX() + back.getWidth() / 2 + landscape_bar.left,
+            header_menu.getX() + 72 + landscape_bar.left) == (109.0, 1136.0)
 landscape.set_landscape_header(landscape_viewer, landscape_drawer, False)
 assert edge_paint.filter == "native" and landscape_drawer.clip and status_layouts[-1] == "layout"
-landscape_bar.getWidth = landscape_bar.getRight = lambda: 360
+landscape_bar.left = 0
+landscape_bar.getWidth = landscape_bar.getRight = landscape_drawer.getWidth = lambda: 360
 header_menu.left = 264
 landscape.align_header_buttons(landscape_viewer)
 assert (back.getX() + back.getWidth() / 2, header_menu.getX() + 72) == (22.0, 338.0)
@@ -3734,7 +4000,7 @@ popup_calls = []
 
 def popup_anchor(x, y):
     return Obj(isAttachedToWindow=lambda: True, getWidth=lambda: 44, getHeight=lambda: 44,
-               getLocationOnScreen=lambda location: location.__setitem__(slice(None), [x, y]),
+               getLayoutDirection=lambda: 0, getLocationOnScreen=lambda location: location.__setitem__(slice(None), [x, y]),
                getWindowVisibleDisplayFrame=lambda _: None)
 
 
@@ -3744,6 +4010,7 @@ def text_menu_rows(label_width):
     row = Obj(getTextView=lambda: text, getVisibility=lambda: 0, getPaddingLeft=lambda: 10, getPaddingRight=lambda: 10)
     text.width = label_width
     return Obj(scrollToTop=lambda: None, getItemsCount=lambda: 1, getItemAt=lambda _: row,
+               setShownFromBottom=lambda value: popup_calls.append(("from_bottom", value)),
                getPaddingLeft=lambda: 8, getPaddingRight=lambda: 8)
 
 
@@ -3756,26 +4023,63 @@ overflow_button.getPopupLayout = lambda: overflow_rows
 menu_geometry.drawer_type, menu_geometry.outer = Obj(isInstance=lambda v: v is popup_drawer), value_field(landscape_viewer)
 menu_geometry.option = menu_geometry.video_surface = lambda _: True
 menu_geometry.popup_item_type = Obj(isInstance=lambda _: True)
+menu_geometry.popup_check_type = Obj(isInstance=lambda _: False)
 menu_geometry.text_layout = Obj(getDesiredWidth=lambda text, paint: menu_width.value)
 menu_width = Obj(value=120)
 menu_geometry.video_menu, menu_geometry.gallery_menu = value_field(gear_menu), value_field(overflow_button)
 menu_geometry.gear_state = [(plugin.weak_reference(gear_menu),)]
 popup_layout = Obj(getMeasuredWidth=lambda: 1200, getMeasuredHeight=lambda: 550,
                    measure=lambda *args: popup_calls.append(("measure", *args)))
-window_popup = Obj(isShowing=lambda: False, getContentView=lambda: popup_layout,
+def show_test_menu(anchor, *args):
+    popup_calls.append(("show", anchor, *args))
+    window_popup.opened = window_popup.can_show
+
+
+window_popup = Obj(opened=False, can_show=True, isShowing=lambda: window_popup.opened,
+                   getContentView=lambda: popup_layout,
                    setWidth=lambda width: popup_calls.append(("width", width)),
                    setHeight=lambda height: popup_calls.append(("height", height)),
-                   showAsDropDown=lambda anchor, *args: popup_calls.append(("show", anchor, *args)))
+                   showAsDropDown=show_test_menu)
 menu_geometry.popup_window = value_field(window_popup)
+menu_geometry.hide_library_menu_duplicate = lambda *_: None
 for menu, anchor, label_width, expected_width, expected_x, expected_y, expected_height in (
         (gear_menu, gear_button, 120, 206, -212, -518, 550),
         (overflow_button, overflow_button, 84, 170, -176, -42, 550)):
     menu_width.value = label_width
     popup_calls.clear()
+    window_popup.opened = False
     menu_geometry.place_popup(Obj(thisObject=menu, args=[True, False], setResult=popup_calls.append))
-    expected_calls = [("measure", expected_width, 554), ("width", expected_width), ("height", expected_height),
-                      ("show", anchor, expected_x, expected_y, 3), None]
+    expected_calls = [("measure", expected_width, 554), ("from_bottom", menu is gear_menu),
+                      ("width", expected_width), ("height", expected_height),
+                      ("show", anchor, expected_x, expected_y), None]
     assert popup_calls == expected_calls, (popup_calls, expected_calls)
+window_popup.opened = window_popup.can_show = False
+popup_calls.clear()
+menu_geometry.place_popup(Obj(thisObject=overflow_button, args=[True, False], setResult=popup_calls.append))
+assert None not in popup_calls
+assert popup_calls[-2:] == [("width", -2), ("height", -2)]
+
+library_button = Obj(isEnabled=lambda: True)
+library_toolbar = Obj(isShown=lambda: True, getChildCount=lambda: 3, getChildAt=lambda _: library_button)
+menu_item = Obj(visible=True)
+menu_item.isSubItemVisible = lambda item: item == video.SHOW_ALL_MEDIA_MENU_ID and menu_item.visible
+menu_item.hideSubItem = lambda _: setattr(menu_item, "visible", False)
+menu_item.showSubItem = lambda _: setattr(menu_item, "visible", True)
+library_message = Obj(getDialogId=lambda: 1, getId=lambda: 2)
+library_viewer = Obj(getCurrentMessageObject=lambda: library_message)
+menu_fixture = video.VideoSeekbarGestureInsets()
+menu_fixture.option = menu_fixture.video_surface = lambda _: True
+menu_fixture.compact_control = lambda _: library_toolbar
+menu_fixture.background, menu_fixture.gallery_menu = value_field(None), value_field(menu_item)
+menu_fixture.lookup_row = lambda _: None
+menu_fixture.weak_reference = lambda item: Obj(get=lambda: item)
+menu_fixture.hide_library_menu_duplicate(library_viewer, menu_item)
+assert not menu_item.visible and menu_fixture.can_show_media_library(library_viewer)
+menu_fixture.restore_library_menu(Obj(thisObject=menu_item))
+assert menu_item.visible
+library_button.isEnabled = lambda: False
+menu_fixture.hide_library_menu_duplicate(library_viewer, menu_item)
+assert menu_item.visible
 
 gear_steps, gear_errors = [], []
 gear_open = video.VideoSeekbarGestureInsets()
@@ -4024,13 +4328,18 @@ header_content = Obj(padding=(0, 0, 0, 0),
 header_content.getPaddingLeft = lambda: header_content.padding[0]
 header_content.getPaddingTop = header_content.getPaddingRight = header_content.getPaddingBottom = lambda: 0
 header_content.setPadding = lambda *padding: setattr(header_content, "padding", padding)
-caption_plugin.top_captions = [Obj(viewer_ref=plugin.weak_reference(viewer), header_content=header_content)]
+header_content.getHeight = lambda: 44
+subtitle = Obj(translation=29, getHeight=lambda: 20, getBottom=lambda: 20)
+subtitle.getTranslationY = lambda: subtitle.translation
+subtitle.setTranslationY = lambda value: setattr(subtitle, "translation", value)
+caption_plugin.top_captions = [Obj(viewer_ref=plugin.weak_reference(viewer), header_content=header_content,
+                                  subtitle=subtitle, subtitle_clamped=False)]
 caption_plugin.positions = list
 back_location = [0, 48]
 caption_plugin.header_back = value_field(Obj(getLocationInWindow=lambda position: position.__setitem__(slice(None), back_location),
                                             getHeight=lambda: 44, getWidth=lambda: 54))
 caption_plugin.align_caption_header(viewer)
-assert header_content.padding[0] == 46
+assert header_content.padding[0] == 46 and subtitle.translation == 24.0
 header_location[0], back_location[0] = 160, 145
 caption_plugin.align_caption_header(viewer)
 assert header_content.padding[0] == 31
@@ -4216,8 +4525,15 @@ text_body.getLineCount = lambda: 4
 top_drawer.getMeasuredHeight = lambda: 360
 top_drawer.getMeasuredWidth = lambda: 648
 top_drawer.getPaddingLeft, top_drawer.getPaddingRight = lambda: 40, lambda: 8
+caption_plugin.action_bar.get(viewer).getMeasuredWidth = top_drawer.getMeasuredWidth
+caption_plugin.scrubber_margins = lambda *args: (28, 28)
 caption_plugin.measure_caption_viewport(viewer, top_drawer, top_entry, 68, 600)
 assert (caption_frame.leftMargin, caption_frame.rightMargin) == (26, 28)
+top_drawer.getMeasuredWidth = lambda: 915
+top_drawer.getMeasuredHeight = lambda: 1292
+caption_plugin.measure_caption_viewport(viewer, top_drawer, top_entry, 68, 867)
+assert caption_frame.leftMargin > 0 and 867 - caption_frame.leftMargin - caption_frame.rightMargin == 560
+top_drawer.getMeasuredHeight = lambda: 360
 caption_animation = Obj(caption_motion=(90, 1.0))
 caption_frames = []
 frame_container = Obj(postOnAnimation=caption_frames.append)
@@ -4454,6 +4770,39 @@ gradient_plugin.layout_footer_shade(viewer, drawer, bottom_panel, True)
 gradient_plugin.sync_footer_shadow(viewer, drawer)
 assert shade.visibility == 0 and nav_panel.background is None
 assert (shade.background.colors[-1] & 0xFFFFFFFF) >> 24 == video.PLAYER_SHADOW_ALPHA
+
+# The last animation frame and the layout immediately after it must draw the same shadow.
+bottom_rail = video.ThumbnailRail(viewer, None, drawer, (88, 88))
+bottom_rail.ready = bottom_rail.bottom_docked = True
+gradient_plugin.thumbnail_rail = bottom_rail
+film.visibility = 8
+collapsed_footer_height = 70
+for slide in (1.0, 0.75, 0.5, 0.25, 0.01, 0.0, 0.5, 1.0):
+    bottom_rail.slide = 1.0
+    bottom_panel.getMeasuredHeight = lambda: collapsed_footer_height
+    gradient_plugin.layout_footer_shade(viewer, drawer, bottom_panel, True)
+    baseline = shade.getHeight()
+    bottom_rail.slide = slide
+    extra = gradient_plugin.bottom_rail_shadow_extension(viewer, drawer)
+    gradient_plugin.sync_footer_shadow(viewer, drawer)
+    effective_reach = round(shade.getScaleY() * shade.getHeight())
+    assert effective_reach == baseline + extra
+    bottom_panel.getMeasuredHeight = lambda: collapsed_footer_height + extra
+    gradient_plugin.layout_footer_shade(viewer, drawer, bottom_panel, True)
+    gradient_plugin.sync_footer_shadow(viewer, drawer)
+    assert shade.getHeight() == baseline
+    assert round(shade.getScaleY() * shade.getHeight()) == effective_reach
+    assert shade.getPivotY() == baseline and shade.getAlpha() == 0.8
+assert gradient_plugin.bottom_rail_shadow_extension(viewer, drawer) == 0
+bottom_rail.slide, bottom_rail.drag_height = 0.0, 64
+dragged_reach = gradient_plugin.bottom_rail_shadow_extension(viewer, drawer)
+bottom_rail.drag_height = 84
+assert gradient_plugin.bottom_rail_shadow_extension(viewer, drawer) > dragged_reach
+bottom_rail.bottom_docked = False
+assert gradient_plugin.bottom_rail_shadow_extension(viewer, drawer) == 0
+gradient_plugin.thumbnail_rail = None
+bottom_panel.getMeasuredHeight = lambda: 70
+film.visibility = 0
 gradient_plugin.style_album_strip(viewer, False, False)
 assert (film.width, film.height, film.pad, film.gap, film_layout.height) == (42, 56, 10, 1, 68)
 assert film_paint.mode == "original" and not gradient_plugin.album_styles
@@ -4461,7 +4810,7 @@ gradient_plugin.style_video_shadows(viewer, False)
 assert (top_panel.background, bottom_panel.background, nav_panel.background) == (
     "top-native", "bottom-native", "nav-native",
 )
-gradient_plugin.header_height_stack = [True]
+gradient_plugin.header_height_stack = [video.COMPACT_HEADER_HEIGHT]
 gradient_plugin.looper, gradient_plugin.ui_looper, gradient_plugin.integer = Obj(myLooper=lambda: "ui"), "ui", int
 heights = []
 gradient_plugin.compact_header_height(Obj(getResult=lambda: 48, setResult=heights.append))
@@ -4523,6 +4872,7 @@ footer_sync.controls, footer_sync.background = value_field(scrubber_control), va
 footer_sync.action_bar, footer_sync.action_bar_visible = value_field(None), value_field(True)
 footer_sync.action_bar_visible.getBoolean = lambda _: True
 footer_rail = video.ThumbnailRail(viewer, None, None, (64, 64))
+footer_rail.current_is_video = True
 footer_sync.thumbnail_rail = footer_rail
 footer_sync.sync_player_footer(viewer)
 for bottom, expected_shift in ((True, 72), (False, 10)):
@@ -4594,7 +4944,7 @@ timer_module = load("media_sleep_timer")
 guard = timer_module.MediaSleepTimer()
 guard.active = True
 guard.dialog = guard.editor_dialog = guard.dialog_viewer = None
-guard.dialog_is_sheet = False
+guard.dialog_kind = None
 guard.dialog_generation = 0
 guard.log = lambda _: None
 anchor = Obj(isAttachedToWindow=lambda: True)
@@ -4661,8 +5011,11 @@ class TimerDialog:
     def show(self):
         self.showing = True
 
-    def dismiss(self):
+    def dismiss(self, *animation):
         self.showing = False
+        self.dismiss_animation = animation
+        if hasattr(self, "on_dismiss"):
+            self.on_dismiss.onDismiss(self)
 
     def setCanDismissWithSwipe(self, value):
         self.dismiss_with_swipe = value
@@ -4685,6 +5038,9 @@ class TimerBuilder(TimerWidget):
     def create(self):
         return self.dialog
 
+    def setOnDismissListener(self, listener):
+        self.dialog.on_dismiss = listener
+
 
 globals_timer = timer_module.MediaSleepTimer.show_timer_panel.__globals__
 ui_root = "org.telegram.ui."
@@ -4699,6 +5055,7 @@ java_stubs = {
     "java.lang.String": str,
     "androidx.core.widget.NestedScrollView": TimerWidget,
     "android.view.View$OnLayoutChangeListener": object,
+    "android.content.DialogInterface$OnDismissListener": object,
     "android.widget.FrameLayout$LayoutParams": lambda *args: args,
 }
 ui_queue = []
@@ -4711,7 +5068,7 @@ timer_ui.last_minutes = 60
 timer_ui.last_finish = False
 timer_ui.dialog = timer_ui.session = timer_ui.waiting = None
 timer_ui.editor_dialog = timer_ui.dialog_viewer = None
-timer_ui.dialog_is_sheet = False
+timer_ui.dialog_kind = None
 timer_ui.dialog_generation = 0
 timer_ui.weak = lambda target: Obj(get=lambda: target)
 timer_ui.timer_labels = list
@@ -4796,7 +5153,7 @@ labels, listener = video_alerts[-1].calls["setItems"]
 assert labels[-1].endswith("已开启")
 listener.onClick(video_alerts[-1].dialog, 1)
 assert starts[-1] == (30, True, video_ref)
-assert len(errors) == 1 and "native timer sheet" in errors[0]
+assert len(errors) == 1 and "native timer panel" in errors[0]
 timer_ui.show_timer_fallback(anchor, None)
 assert TimerBuilder.instances[-1].dialog.isShowing() and len(video_alerts) == 3
 timer_ui.show_timer_panel = normal_panel
@@ -4828,7 +5185,47 @@ assert capsule_kwargs["palette"][2] == -123456
 capsule_args[-1](True, 1.0, 5)
 shared_actions.children[-1].calls["setOnClickListener"][0](None)
 assert starts[-1] == (120, False, video_ref)
-print("Passed compact timer panel, editor lifecycle, fallback options, and audio alert flows")
+popup_requests = []
+
+
+def make_timer_popup(anchor, rows, provider):
+    timer_popup = TimerDialog()
+    popup_requests.append((anchor, rows, provider, timer_popup))
+    return timer_popup, timer_popup.show
+
+
+timer_ui.make_video_timer_popup = make_timer_popup
+built_sheets = len(TimerBuilder.instances)
+timer_ui.show_timer(anchor, video_ref)
+assert len(TimerBuilder.instances) == built_sheets
+popup_anchor, popup_rows, popup_provider, timer_popup = popup_requests[-1]
+assert popup_anchor is anchor and popup_provider is provider
+assert timer_popup.isShowing() and timer_ui.dialog_kind == "popup"
+heading, duration, slider, finish, _, actions = [view for view, _ in popup_rows]
+assert heading.getText() == "睡眠定时" and len(slider.children) == 1
+duration.calls["setOnClickListener"][0](duration)
+editor_builder = TimerBuilder.instances[-1]
+assert not timer_popup.isShowing() and timer_popup.dismiss_animation == (False,)
+editor_builder.calls["setView"][0].children[0].setText("240")
+editor_builder.dialog.button.calls["setOnClickListener"][0](None)
+ui_queue.pop()()
+assert timer_popup.isShowing()
+finish.calls["setOnClickListener"][0](finish)
+actions.children[-1].calls["setOnClickListener"][0](None)
+assert starts[-1] == (240, True, video_ref) and not timer_popup.isShowing()
+
+timer_ui.show_timer(anchor, video_ref)
+_, popup_rows, _, timer_popup = popup_requests[-1]
+duration = popup_rows[1][0]
+duration.calls["setOnClickListener"][0](duration)
+timer_ui.dismiss_timer_ui(video_ui)
+ui_queue.pop()()
+assert not timer_popup.isShowing() and timer_ui.dialog is None
+
+timer_ui.show_timer(anchor, None)
+assert len(popup_requests) == 2 and timer_ui.dialog_kind == "sheet"
+timer_ui.dismiss_timer_ui()
+print("Passed anchored video timer, editor lifecycle, fallback options, and audio sheet flows")
 
 for screen_width in (320, 360, 480, 690):
     slots = timer_module.audio_slots(screen_width, 4, 9)
@@ -5052,6 +5449,34 @@ assert pip.cover_size(1920, 1080) == (256, 144)
 assert pip.cover_size(60, 80) == (60, 80)
 assert pip.skip_position(10000, 60000, pip.BACK) == 0
 assert pip.skip_position(10000, 60000, pip.FORWARD) == 25000
+
+modern_pip = pip.SystemVideoPip()
+modern_pip.active, modern_pip.background, modern_pip.card = True, None, None
+modern_pip.option = lambda key: key == "media_controls"
+for name in ("sync_background_choice", "update_background_item", "sync_autoplay_loop", "update_autoplay_item"):
+    setattr(modern_pip, name, lambda _: None)
+modern_engine = Obj(playing=True, getPlayWhenReady=lambda: modern_engine.playing, getPlaybackState=lambda: 3)
+modern_player = Obj(player=modern_engine)
+modern_activity = Obj(isInPictureInPictureMode=lambda: False)
+modern_viewer = Obj(getVideoPlayer=lambda: modern_player, getParentActivity=lambda: modern_activity)
+modern_session = object()
+modern_pip.modern_pip = value_field(modern_session)
+modern_pip.ordinary_video = lambda _: True
+modern_events = []
+modern_pip.sync_card = lambda source: (modern_events.append(source), setattr(modern_pip, "card", Obj(source=source)))
+modern_pip.drop_card = lambda: modern_events.append("closed")
+modern_pip.sync_viewer(modern_viewer)
+assert isinstance(modern_events[0], pip.ViewerPlaybackSource)
+assert modern_events[0].getPlayer() is modern_engine
+modern_engine.playing = False
+modern_pip.sync_viewer(modern_viewer)
+assert modern_events[0] is modern_events[1]
+modern_pip.background_choice = (Obj(get=lambda: modern_viewer), None)
+modern_pip.background_armed = lambda _: True
+modern_pip.start_background = lambda owner: modern_events.append(owner)
+modern_pip.filter_modern_pip_candidate(Obj(getResult=lambda: modern_session, setResult=modern_events.append))
+modern_pip.before_modern_activity_leave(Obj(thisObject=modern_activity))
+assert modern_events[-2:] == [None, modern_viewer]
 assert ayu.media_cursor(50, 100, 20, False) == (50, 50)
 assert ayu.media_cursor(-20, -40, -70, True) == (-20, -70)
 media_fix = ayu.AyuFilterDisplayFix()
@@ -5206,6 +5631,7 @@ art_card.capture_cover("cover-key", 0)
 assert frame_reads == [("cover-key", 640)]
 
 background_plugin = pip.SystemVideoPip()
+background_plugin.modern_pip = None
 background_plugin.background = None
 source_doc = Obj(id=12, access_hash=34, file_reference=b"ref", date=23, size=1000, dc_id=4,
                  file_name="test.mkv", file_name_fixed="test.mkv", mime_type="video/x-matroska", attributes=["video"])
@@ -5421,6 +5847,56 @@ assert playback_state.paused and background_plugin.current_visual() is None
 assert native_restore == [(service, [audio_selection, False])]
 assert all(row[1] == pip.MUSIC_NOTIFICATION_ID for row in publications)
 print("Passed video and audio ownership changes on the same native service, token, and notification ID")
+
+listen_menu = TimerWidget()
+listen_row = TimerWidget()
+listen_menu.getContext = lambda: None
+listen_row.isChecked = lambda: listen_row.calls.get("setChecked", (False,))[0]
+listen_icon_params, listen_text_params = Obj(gravity=3), Obj()
+listen_icon = Obj(getLayoutParams=lambda: listen_icon_params, setColorFilter=lambda _: None)
+listen_row.getChildCount = lambda: 4
+listen_row.getChildAt = lambda index: listen_icon if index == 3 else Obj(getLayoutParams=lambda: listen_text_params)
+listen_viewer = Obj(getCurrentMessageObject=lambda: Obj(isVideo=lambda: True, getDocument=lambda: object()))
+listen_feature = pip.SystemVideoPip()
+listen_feature.video_settings = value_field(listen_menu)
+listen_feature.background_items = []
+listen_feature.place_video_item_by_loop = lambda *args, **kwargs: None
+listen_feature.headphone_icon = 12
+listen_feature.ordinary_video = lambda _: True
+listen_feature.weak = lambda value: Obj(get=lambda: value)
+listen_feature.android = Obj(dp=int)
+listen_state = Obj(checked=False)
+listen_feature.background_armed = lambda _: listen_state.checked
+
+
+def toggle_listen(viewer, row):
+    listen_state.checked = not listen_state.checked
+    assert viewer is listen_viewer
+    row.setChecked(listen_state.checked)
+
+
+listen_feature.toggle_background = toggle_listen
+listen_scope = pip.SystemVideoPip.update_background_item.__globals__
+original_listen_jclass = listen_scope["jclass"]
+listen_scope["jclass"] = {
+    "org.telegram.ui.Cells.TextCheckCell": lambda *_: listen_row,
+    "org.telegram.ui.Stories.DarkThemeResourceProvider": object,
+    "org.telegram.ui.ActionBar.Theme": Obj(createRadSelectorDrawable=lambda *args: args),
+}.__getitem__
+try:
+    listen_feature.update_background_item(listen_viewer)
+    assert listen_menu.calls["addSubItem"] == (listen_row, -1, 48)
+    assert listen_row.calls["setIcon"] == (12,)
+    assert listen_row.calls["setDrawCheckRipple"] == (False,)
+    assert listen_row.calls["setBackground"] == ((0x0FFFFFFF, 0, 0),)
+    assert listen_icon_params.leftMargin == 18 and listen_text_params.leftMargin == 61
+    assert listen_row.calls["setTextAndCheck"] == ("后台听视频", False, False)
+    listen_row.calls["setOnClickListener"][0](listen_row)
+    assert listen_row.isChecked() and "closeSubMenu" not in listen_menu.calls
+    listen_row.calls["setOnClickListener"][0](listen_row)
+    assert not listen_row.isChecked()
+finally:
+    listen_scope["jclass"] = original_listen_jclass
 
 handoff_events = []
 native_media = Obj(video=None, message=None)
@@ -5814,18 +6290,221 @@ assert saved_modes == [True, False] and saved_looping == [False, True]
 
 suite_module = load("nagramxf_media_suite")
 assert suite_module.__name__ == "NagramXF Enhancements"
+
+
+class TimerPopupWindow(TimerWidget):
+    INPUT_METHOD_NOT_NEEDED = 2
+
+    def __init__(self, content, *args):
+        super().__init__(content, *args)
+        self.content = content
+
+    def getContentView(self):
+        return self.content
+
+    def setContentView(self, content):
+        self.content = content
+
+    def isShowing(self):
+        return "showAsDropDown" in self.calls
+
+
+def popup_layout_for_test(*args):
+    layout = TimerWidget(*args)
+
+    def measure(width, height):
+        layout.width = width
+        layout.height = min(height, 250)
+
+    layout.measure = measure
+    layout.getMeasuredWidth = lambda: layout.width
+    layout.getMeasuredHeight = lambda: layout.height
+    return layout
+
+
+def timer_anchor_for_test(width, height, x, y):
+    def visible_frame(frame):
+        frame.left, frame.top, frame.right, frame.bottom = 0, 0, width, height
+
+    return Obj(getContext=lambda: None, isAttachedToWindow=lambda: True,
+               getWindowVisibleDisplayFrame=visible_frame, getLocationOnScreen=lambda position: position.__setitem__(slice(None), [x, y]),
+               getLayoutDirection=lambda: 0, getWidth=lambda: 44, getHeight=lambda: 44)
+
+
+timer_popup_scope = suite_module.NagramXFMediaSuite.make_video_timer_popup.__globals__
+saved_popup_scope = {key: timer_popup_scope[key] for key in ("jclass", "jarray")}
+timer_popup_scope.update(jarray=lambda _: list, jclass={
+    "org.telegram.ui.ActionBar.ActionBarPopupWindow": TimerPopupWindow,
+    "org.telegram.ui.ActionBar.ActionBarPopupWindow$ActionBarPopupWindowLayout": popup_layout_for_test,
+    "android.view.View$MeasureSpec": Obj(AT_MOST=0, EXACTLY=1, makeMeasureSpec=lambda size, _: size),
+    "android.graphics.Rect": Obj,
+    "org.telegram.messenger.AndroidUtilities": Obj(dp=int),
+    "org.telegram.messenger.R$drawable": Obj(popup_fixed_alert4=21),
+    "android.widget.FrameLayout": TimerWidget,
+    "android.widget.FrameLayout$LayoutParams": lambda *args: args,
+    "android.widget.LinearLayout$LayoutParams": lambda *args: args,
+}.__getitem__)
+try:
+    presenter = suite_module.NagramXFMediaSuite()
+    for (width, height, x, y), above in (((360, 750, 150, 640), True),
+                                         ((1200, 800, 1000, 720), True),
+                                         ((1200, 800, 1000, 36), False),
+                                         ((280, 750, 120, 640), True),
+                                         ((700, 260, 520, 190), None)):
+        clock_anchor = timer_anchor_for_test(width, height, x, y)
+        rows = [(TimerWidget(), Obj(height=height)) for height in (38, 48, -2, 42, 26, 42)]
+        timer_menu, present = presenter.make_video_timer_popup(clock_anchor, rows, None)
+        present()
+        layout = timer_menu.args[0]
+        assert layout.calls["setBackgroundColor"] == (video.MEDIA_POPUP_COLOR,)
+        assert layout.updateAnimation is True and layout.clipChildren is True
+        assert layout.children == [view for view, _ in rows]
+        assert timer_menu.calls["setAnimationStyle"] == (0,)
+        assert timer_menu.calls["startAnimation"] == (False,)
+        anchored, dx, dy = timer_menu.calls["showAsDropDown"]
+        assert anchored is clock_anchor
+        left, top = x + dx, y + 44 + dy
+        menu_width, menu_height = timer_menu.calls["setWidth"][0], timer_menu.calls["setHeight"][0]
+        assert menu_width == min(304, width - 16)
+        assert 8 <= left < left + menu_width <= width - 8
+        assert 8 <= top < top + menu_height <= height - 8
+        from_bottom = top + menu_height / 2 < y + 22
+        assert layout.calls["setShownFromBottom"] == (from_bottom,)
+        assert (timer_menu.getContentView() is not layout) == from_bottom
+        if above is None:
+            assert left + menu_width <= x - 6
+        elif above:
+            assert top + menu_height <= y - 6
+        else:
+            assert top >= y + 44 + 6
+finally:
+    timer_popup_scope.update(saved_popup_scope)
+
+library_prefetch = suite_module.MediaLibraryPrefetch(Obj(
+    log=lambda _: None, hook_method=None, hook_all_constructors=None, unhook_method=None,
+    get_setting=None, set_setting=None), {})
+saved_normal = Obj(isAyuDeleted=lambda: False)
+saved_missing = Obj(isAyuDeleted=lambda: True, attachPathExists=False, mediaExists=False)
+saved_file = Obj(isAyuDeleted=lambda: True, attachPathExists=False, mediaExists=True)
+saved_attachment = Obj(isAyuDeleted=lambda: True, attachPathExists=True, mediaExists=False)
+for index, item in enumerate((saved_normal, saved_missing, saved_file, saved_attachment), 1):
+    item.isPhoto = lambda: False
+    item.isVideo = lambda: True
+    item.currentAccount = 0
+    item.getDialogId = lambda: 100
+    item.getGroupId = lambda: 700
+    item.getId = lambda index=index: index
+
+class MediaBatch(JavaList):
+    def remove(self, index):
+        del self[index]
+
+saved_scope = suite_module.unavailable_deleted_media.__globals__
+previous_field = saved_scope["media_exists_field"]
+saved_scope["media_exists_field"] = lambda: ReadingField("mediaExists")
+try:
+    batch = MediaBatch([saved_normal, saved_missing, saved_file, saved_attachment])
+    thumbnail_rows, _ = suite_module.thumbnail_entries(batch, 70, 10, 20, 0)
+    assert [item for _, item in thumbnail_rows] == [saved_normal, saved_file, saved_attachment]
+    payload = [100, 4, batch, 3, 0, False, False, 1]
+    library_prefetch.filter_missing_deleted_media(Obj(args=[0, True, payload]))
+    assert list(batch) == [saved_normal, saved_file, saved_attachment]
+    links = MediaBatch([saved_missing])
+    payload[2], payload[4] = links, 3
+    library_prefetch.filter_missing_deleted_media(Obj(args=[0, True, payload]))
+    assert list(links) == [saved_missing]
+finally:
+    saved_scope["media_exists_field"] = previous_field
+
+library_prefetch.looper = Obj(myLooper=lambda: "main")
+library_prefetch.ui_thread = "main"
+library_prefetch.media_types = tuple(range(6))
+library_prefetch.photo_types = (0, 6, 7)
+library_prefetch.request_failed = False
+for field_name in ("pages", "data", "selected", "searching", "search_was", "loading",
+                   "fast_scroll_loading", "changing_columns", "pending_jump", "parent",
+                   "dialog", "merge_dialog", "topic"):
+    setattr(library_prefetch, field_name, ReadingField(field_name))
+library_prefetch.skip_photos = Obj(getBoolean=lambda _: True)
+requests = []
+media_page = Obj(selected=0)
+media_data = Obj(loading=False, fast_scroll_loading=False, endReached=[False, False],
+                 max_id=[891, 654], requestIndex=3, filterType=2,
+                 getStartOffset=lambda: 100, getMessages=lambda: Obj(size=lambda: 50))
+native_media_controller = Obj(loadMedia=lambda *args: requests.append(args))
+parent = Obj(getMediaDataController=lambda: native_media_controller, getClassGuid=lambda: 44)
+media_layout = Obj(pages=[media_page], data=[media_data], searching=False, search_was=False,
+                   changing_columns=False, pending_jump=None, parent=parent,
+                   dialog=-100, merge_dialog=-200, topic=5)
+media_listing = Obj(isShown=lambda: True, getFastScroll=lambda: None)
+visible = Obj(first=104, last=119)
+media_manager = Obj(findFirstVisibleItemPosition=lambda: visible.first, findLastVisibleItemPosition=lambda: visible.last)
+scroll_check = Obj(thisObject=media_layout, args=[media_page, media_listing, media_manager])
+for first, last in ((104, 119), (-1, -1), (160, 172)):
+    visible.first, visible.last = first, last
+    library_prefetch.after_scroll_check(scroll_check)
+assert requests == []
+visible.first, visible.last = 121, 136
+for obj, attr, original, blocked in ((media_data, "fast_scroll_loading", False, True),
+                                     (media_data, "loading", False, True),
+                                     (media_layout, "pending_jump", None, object())):
+    setattr(obj, attr, blocked)
+    library_prefetch.after_scroll_check(scroll_check)
+    assert getattr(obj, attr) is blocked and requests == []
+    setattr(obj, attr, original)
+library_prefetch.after_scroll_check(scroll_check)
+library_prefetch.after_scroll_check(scroll_check)
+assert requests == [(-100, 50, 891, 0, 7, 5, 1, 44, 3, None, None, True)]
+assert media_data.loading and not media_data.fast_scroll_loading
+media_data.loading = False
+media_data.endReached[0] = True
+library_prefetch.after_scroll_check(scroll_check)
+assert requests[-1][:3] == (-200, 50, 654) and len(requests) == 2
+media_data.loading = False
+media_data.endReached[1] = True
+library_prefetch.after_scroll_check(scroll_check)
+assert not media_data.loading and len(requests) == 2
+
+
 mode_suite = suite_module.NagramXFMediaSuite()
 mode_suite.get_capsule_ui = lambda: popup
-mode_order = (suite_module.VIDEO_PLAY_STOP, suite_module.VIDEO_PLAY_CONTINUOUS, suite_module.VIDEO_PLAY_LOOP)
+mode_order = (suite_module.VIDEO_PLAY_LOOP, suite_module.VIDEO_PLAY_STOP, suite_module.VIDEO_PLAY_CONTINUOUS)
 for initial in mode_order:
     picks = []
     mode_menu = mode_suite.make_playback_mode_capsule(None, initial, picks.append)
-    labels = [label for label in mode_menu.children[0].children if "Text" in vars(label)]
-    assert [label.Text for label in labels] == ["播完停止", "连续播放", "循环播放"]
+    frame, divider = mode_menu.children
+    assert divider.BackgroundColor == suite_module.MENU_DIVIDER_COLOR
+    track, fill = frame.children[:2]
+    thumb = frame.children[-2]
+    assert track.Background.Color == 0x42FFFFFF
+    assert fill.Background.Color == suite_module.SLIDER_ACTIVE
+    assert thumb.Background.Color == suite_module.WHITE
+    frame.layout_callback(320)
+    labels = [child for child in frame.children if hasattr(child, "Text")]
+    assert tuple(label.Text for label in labels) == ("循环播放", "播完停止", "连续播放")
+    assert all(label.params.topMargin > track.params.topMargin for label in labels)
     assert labels[mode_order.index(initial)].Selected
-    for label in labels:
-        label.OnClickListener(label)
-    assert tuple(picks) == mode_order
+    seek = frame.children[-1]
+    assert seek.Max == 2 and seek.Progress == mode_order.index(initial)
+    for width in (240, 321):
+        frame.layout_callback(width)
+        track_width = width - track.params.leftMargin - track.params.rightMargin
+        cap = track.params.height // 2
+        middle = round((track_width - 2 * cap) / 2) + cap
+        expected_fill = ((0, middle + cap), (middle - cap, middle + cap), (middle - cap, track_width))
+        for point, (start, end) in enumerate(expected_fill):
+            seek.OnSeekBarChangeListener.apply(False, point / 2)
+            assert labels[point].Selected
+            assert getattr(thumb, "Alpha", 1.0) == getattr(fill, "Alpha", 1.0) == 1.0
+            assert (fill.TranslationX, fill.TranslationX + fill.params.width) == (start, end)
+            white_center = thumb.TranslationX + thumb.params.width / 2
+            assert abs(white_center - (track.params.leftMargin + start + cap
+                       if point != 2 else width - track.params.rightMargin - cap)) < 1
+        assert not picks
+    for point in range(3):
+        labels[point].OnClickListener(labels[point])
+        assert seek.Progress == point and labels[point].Selected
+    assert tuple(picks) == (mode_order[1:] if initial == mode_order[0] else mode_order)
 results = []
 format_counts = object.__new__(suite_module.TenThousandCounts)
 for original, native, label, rounded in ((48000, "48K", "4.8W", 48000),
@@ -5855,22 +6534,63 @@ suite.get_setting = lambda key, default: default
 suite.on_plugin_load()
 assert suite.flags["auto_fullscreen"] and not suite.flags["auto_fullscreen_on_switch"]
 sys.modules["ui.settings"] = ModuleType("ui.settings")
-for control in ("Input", "Switch"):
+for control in ("Custom", "Input", "Switch", "Text"):
     setattr(sys.modules["ui.settings"], control, Obj)
 sys.modules["ui.settings"].Selector = lambda *, key, text, default, items, on_change: Obj(
     key=key, text=text, default=default, items=items, on_change=on_change)
 sys.modules["ui.settings"].Header = lambda **kwargs: Obj(section=True, **kwargs)
+sys.modules["ui.settings"].Divider = lambda text=None: Obj(divider=True, text=text)
 
 
-class SettingsFactory:
-    def __init__(self, create, bind):
-        self.create_view, self.bind_view = create, bind
+def native_setting_item(**fields):
+    item = Obj(**fields)
 
-    def __call__(self):
-        return Obj(factory=self)
+    def set_id(value):
+        item.id = value
+        return item
+
+    item.setId = set_id
+    return item
 
 
-sys.modules["ui.settings"].SimpleSettingFactory = SettingsFactory
+number_pref = Obj(value=False)
+
+
+def toggle_native_number_pref():
+    number_pref.value = not number_pref.value
+    return number_pref.value
+
+
+def native_number_check(row_id, text, detail, multiline):
+    assert multiline
+    item = native_setting_item(id=row_id, text=text, detail=detail)
+    item.setChecked = lambda checked: setattr(item, "checked", checked)
+    return item
+
+
+native_settings_classes = {
+    "org.telegram.ui.Components.UItem": Obj(
+        asBlackHeader=lambda text: native_setting_item(subtitle=text),
+        asCheck=native_number_check,
+        asSlideView=lambda labels, value, change: native_setting_item(
+            labels=labels, intValue=value, change=change),
+        asIntSlideView=lambda style, minimum, value, maximum, label, change: native_setting_item(
+            minimum=minimum, intValue=value, maximum=maximum, label=label, change=change),
+    ),
+    "org.telegram.messenger.Utilities$Callback": object,
+    "org.telegram.messenger.Utilities$CallbackReturn": object,
+    "java.lang.String": str,
+    "tw.nekomimi.nekogram.NekoConfig": Obj(disableNumberRounding=Obj(
+        Bool=lambda: number_pref.value, toggleConfigBool=toggle_native_number_pref)),
+    "org.telegram.ui.Cells.TextCheckCell": object,
+}
+suite_namespace = suite_module.NagramXFMediaSuite.create_settings.__globals__
+original_jclass = suite_namespace["jclass"]
+suite_namespace["jclass"] = native_settings_classes.__getitem__
+suite_namespace["dynamic_proxy"] = lambda interface: interface
+suite_namespace["jarray"] = lambda _type: tuple
+suite.get_setting = lambda key, default: suite_module.LANGUAGE_CHINESE if key == "plugin_language" else default
+native_settings_classes["org.telegram.messenger.ApplicationLoader"] = Obj(applicationContext=None)
 rows = suite.create_settings()
 video_settings = {row.key: row for row in rows if hasattr(row, "key")}
 assert "double_tap_seconds" not in video_settings
@@ -5882,8 +6602,34 @@ assert video_settings["thumbnail_default_state"].default == suite_module.THUMBNA
 assert video_settings["thumbnail_default_state"].items == ["收起", "展开"]
 assert video_settings["thumbnail_state_scope"].default == suite_module.THUMBNAIL_STATE_CHAT
 assert video_settings["thumbnail_state_scope"].items == ["全局记忆", "按聊天记忆"]
-assert [row.text for row in rows if getattr(row, "section", False)] == [
-    "媒体浏览", "播放器界面", "聊天界面", "播放手势", "手势振动", "全屏与旋转", "音频与播控"]
+def settings_heading_rows(rows):
+    headings = []
+    for row in rows:
+        if getattr(row, "section", False) or getattr(row, "divider", False):
+            headings.append((getattr(row, "divider", False), row.text))
+        elif (subtitle := getattr(getattr(row, "item", None), "subtitle", None)) is not None:
+            headings.append((False, subtitle))
+    return headings
+
+
+assert settings_heading_rows(rows) == [
+    (True, None), (False, "聊天与列表"),
+    (True, None), (False, "媒体浏览"),
+    (True, None), (False, "照片与视频查看器"),
+    (False, "界面与入口"), (False, "播放与缩放手势"), (False, "长按倍速预设"),
+    (False, "全屏与旋转"), (False, "视频亮度与音量振动"),
+    (False, "振动强度"), (False, "振动频率上限"), (False, "亮度与音量振动间隔"),
+    (True, None), (False, "音乐播放器"),
+    (True, None), (False, "播放方式与定时"),
+    (True, None), (False, "视频后台与系统播控"),
+    (True, None), (False, "项目链接"),
+]
+assert {row.key for row in rows if hasattr(row, "key") and row.key in suite_module.SWITCH_KEYS} == suite_module.SWITCH_KEYS
+assert rows[-3].subtext == "NagramXF Enhancements"
+assert video_settings["bookmarks"].text == "收藏增强" and video_settings["bookmarks"].default
+assert len(suite_module.SWITCH_KEYS) == 28
+for key in ("chat_folder_return", "cache_limit_check", "media_library_prefetch"):
+    assert video_settings[key].default
 
 dynamic_rows = object.__new__(suite_module.PluginSettingRows)
 dynamic_rows.dp = int
@@ -5916,35 +6662,32 @@ for plugin_id, key in ((suite_module.__id__, "pinch"), ("other_plugin", "pinch")
     dynamic_rows.save_switch_without_rebind(Obj(thisObject=controller, args=[plugin_id, key, False],
                                                setResult=intercepted.append))
 assert setting_writes == [(suite_module.__id__, "pinch", False)] and intercepted == [None]
-slider_factories = dict(suite.slider_factories)
-assert set(slider_factories) == {"hold_speed_preset", "adjustment_tick_strength",
-                                 "adjustment_tick_rate", "adjustment_tick_percent"}
-suite.create_settings()
-assert slider_factories == suite.slider_factories
+custom_rows = {row.item.id: row.item for row in rows if hasattr(row, "item")}
+assert sorted(custom_rows) == list(range(1, 10))
+number_row = next(row for row in rows if getattr(row, "item", None) is custom_rows[9])
+number_view = Obj(setChecked=lambda val: setattr(number_view, "checked", val))
+assert number_row.item.text == "显示完整数字" and not number_row.item.checked
+assert "K 转 W" in number_row.item.detail
+number_row.on_click(number_view)
+assert number_pref.value and number_row.item.checked and number_view.checked
+assert next(row.item for row in suite.create_settings() if getattr(getattr(row, "item", None), "id", 0) == 9).checked
+number_row.on_click(number_view)
+assert not (number_pref.value or number_row.item.checked or number_view.checked)
+speed, strength, rate, interval = (custom_rows[row_id] for row_id in range(5, 9))
+assert speed.labels == ("1.5×", "2×", "2.5×", "3×", "4×", "自定义") and speed.intValue == 2
+assert (strength.minimum, strength.intValue, strength.maximum) == (0, 60, 100)
+assert strength.label.run(60) == "60%" and strength.label.run(0) == "关闭"
+assert (rate.minimum, rate.intValue, rate.maximum) == (0, 30, 30)
+assert (interval.minimum, interval.intValue, interval.maximum) == (1, 1, 100)
 preferences = Obj()
 suite.get_setting = lambda key, default: getattr(preferences, key, default)
 suite.set_setting = lambda key, value: setattr(preferences, key, value)
-slider_events = []
-capsule = Obj(frame_layout=object(), frame_params=lambda *args: args,
-              make_gear_capsule=lambda *args, **kwargs: slider_events.append((args, kwargs)))
-suite.get_capsule_ui = lambda: capsule
-theme = Obj(getColor=lambda key: key, key_windowBackgroundWhiteBlackText=-16777216,
-            key_dialogTextGray2=-6250336, key_windowBackgroundWhiteBlueText=-11183361,
-            key_windowBackgroundWhite=-1)
-slider_host = Obj(getContext=lambda: None, setBackgroundColor=lambda _: None,
-                  removeAllViews=lambda: None, addView=lambda *_: None)
-suite_namespace = suite_module.NagramXFMediaSuite.slider_setting.__globals__
-original_jclass = suite_namespace["jclass"]
-suite_namespace["jclass"] = lambda _: theme
-try:
-    slider_factories["adjustment_tick_strength"].bind_view(slider_host, None, False, None, None)
-    args, kwargs = slider_events[-1]
-    assert kwargs["steps"] == 100 and args[5](args[4]) == "60%"
-    args[6](False, 0.6, None)
-    assert not hasattr(preferences, "adjustment_tick_strength")
-    args[6](True, 0.6, None)
-finally:
-    suite_namespace["jclass"] = original_jclass
+strength.change.run(60)
+assert not hasattr(preferences, "adjustment_tick_strength")
+strength.change.run(61)
+assert strength.intValue == preferences.adjustment_tick_strength == 61
+strength.change.run(60)
+suite_namespace["jclass"] = original_jclass
 video_settings["thumbnail_default_state"].on_change(suite_module.THUMBNAIL_START_EXPANDED)
 video_settings["thumbnail_state_scope"].on_change(suite_module.THUMBNAIL_STATE_GLOBAL)
 video_settings["thumbnail_portrait_position"].on_change(suite_module.THUMBNAIL_POSITION_BOTTOM)
@@ -6041,17 +6784,21 @@ for unavailable in ("deleted", "locked", "other account"):
 for feature in (fast_feature, filter_feature, folder_feature):
     feature.on_plugin_load = lambda self: setattr(self, "loaded", True)
     feature.on_plugin_unload = lambda self: setattr(self, "loaded", False)
-suite.get_setting = lambda key, default: key in ("fast_viewer", "filter_display")
+suite.get_setting = lambda key, default: key in ("fast_viewer", "filter_display", "chat_folder_return")
 suite.on_plugin_load()
 suite.apply_settings()
 assert set(suite.components) == {fast_feature, filter_feature, folder_feature}
 fast_component = suite.components[fast_feature][1]
 filter_component = suite.components[filter_feature][1]
+folder_component = suite.components[folder_feature][1]
 assert fast_component.loaded and filter_component.loaded
 suite.change_feature("fast_viewer", False)
 suite.apply_settings()
 assert not fast_component.loaded and fast_feature not in suite.components
 assert suite.components[filter_feature][1] is filter_component and filter_component.loaded
+suite.change_feature("chat_folder_return", False)
+suite.apply_settings()
+assert not folder_component.loaded and folder_feature not in suite.components
 suite.on_plugin_unload()
 assert not filter_component.loaded
 
@@ -6071,34 +6818,71 @@ def save_language(key, value, reload_settings=False):
 
 language_suite.set_setting = save_language
 native_language = Obj(code="en")
+system_configuration = Obj(smallestScreenWidthDp=360)
 android_version = Obj(SDK_INT=35)
 system_locales = Obj(isEmpty=lambda: False, get=lambda _: Obj(getLanguage=lambda: native_language.code))
 system_locale_manager = Obj(getSystemLocales=lambda: system_locales)
 system_resources = Obj(getSystem=lambda: Obj(getConfiguration=lambda: Obj(getLocales=lambda: system_locales)))
+opened_project_links = []
 suite_namespace["jclass"] = {
+    **native_settings_classes,
     "android.os.Build$VERSION": android_version,
-    "org.telegram.messenger.ApplicationLoader": Obj(applicationContext=Obj(getSystemService=lambda _: system_locale_manager)),
+    "org.telegram.messenger.ApplicationLoader": Obj(applicationContext=Obj(
+        getSystemService=lambda _: system_locale_manager,
+        getResources=lambda: Obj(getConfiguration=lambda: system_configuration))),
     "android.app.LocaleManager": object(),
     "android.content.res.Resources": system_resources,
+    "org.telegram.messenger.browser.Browser": Obj(openUrlInSystemBrowser=lambda context, url: opened_project_links.append((context, url))),
 }.__getitem__
 try:
     english = language_suite.create_settings()
-    assert english[1].text == "Media browsing" and english[0].key == "plugin_language"
+    assert english[0].key == "plugin_language" and english[2].text == "Chats and lists"
+    english_headings = settings_heading_rows(english)
+    assert [divider for divider, _ in english_headings] == [divider for divider, _ in settings_heading_rows(rows)]
+    assert [row.item.subtitle for row in english if hasattr(getattr(row, "item", None), "subtitle")] == [
+        "Layout and shortcuts", "Playback and zoom gestures", "Fullscreen and rotation",
+        "Video brightness and volume haptics"]
+    assert [row.text for row in english[-4:]] == ["Project links", "Repository", "Documentation", "My GitHub profile"]
+    context = object()
+    link_view = Obj(getContext=lambda: context)
+    for row in english[-3:]:
+        row.on_click(link_view)
+    assert opened_project_links == [
+        (context, "https://github.com/ztszts777/nagramxf-enhancements"),
+        (context, "https://ztszts777.github.io/nagramxf-enhancements/features.html"),
+        (context, "https://github.com/ztszts777"),
+    ]
+    rotation_keys = suite_module.ROTATION_SETTINGS
+    for width, expected in ((360, (True, False, True)), (600, (False, False, False)), (914, (False, False, False))):
+        system_configuration.smallestScreenWidthDp = width
+        language_suite.on_plugin_load()
+        assert tuple(language_suite.flags[key] for key in rotation_keys) == expected
+        rows_by_key = {row.key: row for row in language_suite.create_settings() if hasattr(row, "key")}
+        assert tuple(rows_by_key[key].default for key in rotation_keys) == expected
+    language_setting.update(auto_fullscreen=True, auto_fullscreen_on_switch=True, orientation=False)
+    language_suite.on_plugin_load()
+    rows_by_key = {row.key: row for row in language_suite.create_settings() if hasattr(row, "key")}
+    assert tuple(language_suite.flags[key] for key in rotation_keys) == (True, True, False)
+    assert tuple(rows_by_key[key].default for key in rotation_keys) == (True, True, False)
     assert english[0].default == suite_module.LANGUAGE_AUTO
     assert english[0].text == "Plugin language" and english[0].items == ["Follow system language", "Simplified Chinese", "English"]
     assert suite_module.media_title(None, None) == "Video playback"
     assert suite_module.thumbnail_state_scope_setting(None).items == ["Globally", "Per chat"]
     english[0].on_change(suite_module.LANGUAGE_CHINESE)
-    assert reload_events == [True] and language_suite.create_settings()[1].text == "媒体浏览"
+    chinese = language_suite.create_settings()
+    assert reload_events == [True] and settings_heading_rows(chinese) == settings_heading_rows(rows)
+    assert [row.text for row in chinese[-4:]] == ["项目链接", "项目仓库", "使用文档", "我的主页"]
+    chinese[-2].on_click(link_view)
+    assert opened_project_links[-1] == (context, "https://ztszts777.github.io/nagramxf-enhancements/zh-cn/features.html")
     assert suite_module.media_title(None, None) == "视频播放"
     native_language.code = "zh-CN"
     language_suite.change_language(suite_module.LANGUAGE_ENGLISH)
-    assert language_suite.create_settings()[1].text == "Media browsing"
+    assert settings_heading_rows(language_suite.create_settings()) == english_headings
     language_suite.change_language(suite_module.LANGUAGE_AUTO)
-    assert language_suite.create_settings()[1].text == "媒体浏览"
+    assert settings_heading_rows(language_suite.create_settings()) == settings_heading_rows(rows)
     android_version.SDK_INT = 32
     native_language.code = "ja"
-    assert language_suite.create_settings()[1].text == "Media browsing"
+    assert settings_heading_rows(language_suite.create_settings()) == english_headings
 finally:
     suite_namespace["jclass"] = original_jclass
 print("Passed native locale detection and in-plugin English and Chinese switching")
@@ -6221,3 +7005,188 @@ assert after_update.get_setting("auto_fullscreen_on_switch", True) is False
 assert after_update.get_setting("sleep_timer_minutes", 60) == 37
 assert after_update.get_setting("sleep_timer_finish_current", False) is True
 assert after_update.get_setting("thumbnail_size", 2) == 4
+
+
+cache_scheduler = object.__new__(suite_module.CacheLimitSchedule)
+cache_time = [100_000]
+cache_last = [cache_time[0] - 100]
+cache_runs = []
+cache_scheduler.clock = Obj(currentTimeMillis=lambda: cache_time[0] * 1000)
+cache_scheduler.last_check = Obj(getInt=lambda _: cache_last[0],
+                                 setInt=lambda _, value: cache_last.__setitem__(0, value))
+cache_scheduler.cleaner = Obj(run=lambda: cache_runs.append(cache_last[0]))
+cache_scheduler.active, cache_scheduler.pending = True, True
+cache_scheduler.last_limit, cache_scheduler.limit_changed = 2, False
+cache_scheduler.check()
+assert cache_runs == [] and not cache_scheduler.pending
+cache_scheduler.limit_changed = True
+cache_scheduler.check()
+assert cache_runs == [0] and not cache_scheduler.limit_changed
+cache_scheduler.last_limit = cache_scheduler.UNLIMITED
+cache_scheduler.check()
+assert cache_runs == [0]
+cache_scheduler.last_limit = 1
+cache_scheduler.check()
+assert cache_runs == [0, 0]
+print("Passed native cache checks for limit changes, cooldown and unlimited mode")
+
+
+class FilenameText:
+    def __init__(self, text=""):
+        self.text = str(text)
+
+    def __str__(self):
+        return self.text
+
+    def append(self, other, start=None, end=None):
+        self.text += str(other)[slice(start, end)]
+
+
+names = object.__new__(suite_module.AttachmentNames)
+names.text_builder = FilenameText
+names.native_layout = lambda title, _paint, width, _padding: Obj(
+    getLineCount=lambda: (len(str(title)) + width - 1) // width)
+breaks = Obj()
+breaks.setText = lambda title: setattr(breaks, "points", iter(range(1, len(title) + 1)))
+breaks.next = lambda: next(breaks.points, -1)
+filename_namespace = names.fit.__globals__
+original_jclass = filename_namespace["jclass"]
+filename_namespace["jclass"] = lambda _: Obj(getCharacterInstance=lambda: breaks)
+try:
+    short_name = FilenameText("app-arm64-v8a.apk")
+    assert names.fit(short_name, None, 10, False)[0] is short_name
+    for suffix in ("arm64-v8a.apk", "armeabi-v7a.apk", "x86_64.apk"):
+        name = FilenameText("NagramXF-" + "some-extra-build-metadata-" * 4 + suffix)
+        label, layout = names.fit(name, None, 14, False)
+        assert str(label).startswith("NagramXF-")
+        assert str(label).endswith(suffix)
+        assert str(label).count("…") == 1 and layout.getLineCount() == 3
+finally:
+    filename_namespace["jclass"] = original_jclass
+grouped_image = Obj(coords=(0, 3, 56, 100), getImageX=lambda: 0, getImageY=lambda: 3,
+                    getImageWidth=lambda: 56, getImageHeight=lambda: grouped_image.coords[-1],
+                    setImageCoords=lambda *rect: setattr(grouped_image, "coords", rect))
+grouped_title = Obj(getWidth=lambda: 120, getHeight=lambda: 55, getLineCount=lambda: 3,
+                    getLineWidth=lambda _: 120, getLineLeft=lambda _: 0,
+                    getLineTop=lambda _: 0, getLineBottom=lambda _: 55)
+grouped_position = Obj(flags=0)
+grouped_album = Obj(isDocuments=True)
+grouped_file = Obj(type=9, caption=None)
+grouped_cell = Obj(kind=1, title=grouped_title, info=Obj(getHeight=lambda: 15), drawPhotoImage=False,
+                   totalHeight=116, namesOffset=0, media_offset=0, show_menu=False, getCurrentPosition=lambda: grouped_position,
+                   getCurrentMessagesGroup=lambda: grouped_album, getPhotoImage=lambda: grouped_image,
+                   getBackgroundDrawableLeft=lambda: 80, getBackgroundDrawableRight=lambda: 310)
+fit_widths = []
+names.fit = lambda title, paint, width, padding: (fit_widths.append(width), grouped_title)
+names.paint_snapshot = None
+names.original_filename = lambda _: "file-arm64-v8a.apk"
+names.file_type = grouped_file.type
+names.bubble_kind = ReadingField("kind")
+names.bubble_layout = Obj(get=lambda cell: cell.title, set=lambda cell, title: setattr(cell, "title", title))
+names.bubble_offset = Obj(setInt=lambda cell, offset: setattr(cell, "offset", offset))
+names.bubble_menu = Obj(invoke=lambda cell, _: cell.show_menu)
+names.doc_paint, names.text_utils = Obj(chat_docNamePaint=None), Obj(isEmpty=lambda text: not text)
+names.dp, names.integer, names.arguments = int, int, list
+bubble = Obj(thisObject=grouped_cell, args=[120, grouped_file], setResult=lambda _: None)
+names.update_bubble(bubble)
+grouped_cell.show_menu = True
+names.update_bubble(bubble)
+assert fit_widths == [147, 120]
+grouped_button = Obj(top=20, left=5, height=lambda: 44)
+grouped_button.offsetTo = lambda x, y: setattr(grouped_button, "top", y)
+grouped_cell.getRadialProgress = lambda: Obj(getProgressRect=lambda: grouped_button)
+grouped_cell.button_y = 20
+names.file_button_y = Obj(getInt=lambda cell: cell.button_y,
+                          setInt=lambda cell, y: setattr(cell, "button_y", y))
+file_centers = {}
+names.filename_centers = Obj(put=lambda cell, center: file_centers.__setitem__(id(cell), center),
+                              get=lambda cell: file_centers.get(id(cell)),
+                              remove=lambda cell: file_centers.pop(id(cell), None))
+names.file_touch_offsets = []
+file_selection = Obj(active=False)
+grouped_cell.isCheckBoxVisible = lambda: file_selection.active
+bubble.args = [grouped_file]
+names.layout_file_content(bubble)
+assert grouped_image.coords == (0, 3, 56, 100) and grouped_cell.totalHeight == 116
+names.place_file_button(bubble)
+assert grouped_button.top + grouped_button.height() / 2 == 52 and grouped_cell.button_y == 20
+grouped_button.height = lambda: 46
+names.place_file_button(bubble)
+assert grouped_button.top + grouped_button.height() / 2 == 52
+touch = Obj(thisObject=grouped_cell, args=[Obj(getActionMasked=lambda: 0)])
+names.offset_file_button_touch(touch)
+assert grouped_cell.button_y == grouped_button.top
+names.restore_file_button_touch(touch)
+assert grouped_cell.button_y == 20
+file_selection.active = True
+names.place_file_button(bubble)
+assert grouped_button.top == 20
+for action in (0, 1, 3):
+    touch.args[0].getActionMasked = lambda: action
+    names.offset_file_button_touch(touch)
+    assert grouped_cell.button_y == 20 and names.file_touch_offsets == [None]
+    names.restore_file_button_touch(touch)
+    assert grouped_cell.button_y == 20 and not names.file_touch_offsets
+file_selection.active = False
+names.place_file_button(bubble)
+assert grouped_button.top + grouped_button.height() / 2 == 52
+
+
+def file_row_view(top, height, lines=0, parent=None):
+    node = Obj(top=top, height=height, lines=lines, parent=parent)
+    node.getTop = lambda: node.top
+    node.getBottom = lambda: node.top + node.height
+    node.getHeight = node.getMeasuredHeight = lambda: node.height
+    node.getLayoutParams = lambda: Obj(topMargin=top)
+    node.getLineCount = lambda: node.lines
+    node.getParent = lambda: node.parent
+    node.offsetTopAndBottom = lambda offset: setattr(node, "top", node.top + offset)
+    return node
+
+
+for nested in (False, True):
+    file_row = Obj(kind=2 if nested else 0, height=100 if nested else 56, getMeasuredWidth=lambda: 340)
+    file_row.getMeasuredHeight = lambda: file_row.height
+    file_row.label = file_row_view(0 if nested else 5, 55, 3,
+                                   file_row_view(5, 55) if nested else file_row)
+    file_row.icon, file_row.thumb = file_row_view(8, 40), file_row_view(8, 40)
+    file_row.ext, file_row.check = file_row_view(22, 18), file_row_view(28, 24)
+    file_row.getImageView = lambda: file_row.thumb
+    file_row.label.getMeasuredWidth = lambda: 260
+    file_row.label.getCompoundPaddingLeft = file_row.label.getCompoundPaddingRight = lambda: 0
+    file_row.label.getLetterSpacing = lambda: 0
+    file_row.label.getPaint = lambda: Obj(getTextSize=lambda: 16, getTextScaleX=lambda: 1)
+    file_row.label.getLayout = lambda: Obj(getLineTop=lambda _: 0, getLineBottom=lambda _: 49, getLineCount=lambda: 3)
+    file_row.label.getTotalPaddingTop = lambda: 2
+    file_row.label.getScrollY = lambda: 0
+    names.rows, names.measured_rows = Obj(get=lambda _: "filename"), Obj(get=lambda _: "260:16:1:0")
+    names.measuring = False
+    names.row_label, names.row_kind = ReadingField("label"), ReadingField("kind")
+    names.row_icon = ReadingField("icon")
+    names.row_icon_overlays = (ReadingField("ext"), ReadingField("check"))
+    names.set_size = Obj(invoke=lambda row, args: setattr(row, "height", args[1]))
+    names.update_row(Obj(thisObject=file_row))
+    assert file_row.height == (100 if nested else 89)
+    names.align_row_icon(Obj(thisObject=file_row))
+    assert (file_row.icon.top, file_row.thumb.top, file_row.ext.top, file_row.check.top) == (12, 12, 26, 32)
+    names.align_row_icon(Obj(thisObject=file_row))
+    assert file_row.thumb.top == 12
+
+from collections import OrderedDict
+
+names.filename_cache = OrderedDict()
+names.paint_snapshot = lambda paint: paint.size
+active_paint = Obj(size=16)
+active_paint.equalsForTextMeasurement = lambda previous: active_paint.size == previous
+truncate_calls = []
+names.fit = lambda title, paint, width, _: (
+    truncate_calls.append((str(title), paint.size, width)) or FilenameText("file…arm64.apk"), grouped_title)
+long_name = FilenameText("file-" * 24)
+names.fit_cached(long_name, active_paint, 130, False)
+names.fit_cached(FilenameText(str(long_name)), active_paint, 130, False)
+assert len(truncate_calls) == 1
+active_paint.size = 18
+names.fit_cached(long_name, active_paint, 130, False)
+names.fit_cached(long_name, active_paint, 110, False)
+assert len(truncate_calls) == 3
+print("Passed three-line attachment names, grouped row spacing, APK suffixes and layout reuse")

@@ -81,7 +81,7 @@ class MediaSleepTimer(BasePlugin):
         self.mini_audio_bars = []
         self.audio_options_stack = []
         self.dialog = None
-        self.dialog_is_sheet = False
+        self.dialog_kind = None
         self.editor_dialog = None
         self.dialog_viewer = None
         self.dialog_generation = 0
@@ -142,9 +142,12 @@ class MediaSleepTimer(BasePlugin):
         self.bind(viewer, "setParentActivity", 3, after=self.after_viewer_setup)
         for name, arity in (("closePhoto", 2), ("onPause", 0), ("onHideView", 0),
                             ("onUserLeaveHint", 0),
-                            ("pipHidePrimaryWindowView", 1), ("switchToPip", 1),
+                            ("switchToPip", 1),
                             ("destroyPhotoViewer", 0)):
             self.bind(viewer, name, arity, before=lambda param: self.dismiss_timer_ui(param.thisObject))
+        if any(member.getName() == "pipHidePrimaryWindowView" for member in viewer.getDeclaredMethods()):
+            self.bind(viewer, "pipHidePrimaryWindowView", 1,
+                      before=lambda param: self.dismiss_timer_ui(param.thisObject))
         launch = jclass("org.telegram.ui.LaunchActivity").getClass()
         self.bind(launch, "onPause", 0, before=self.before_launch_transition)
         self.bind(launch, "onNewIntent", 2, before=self.before_launch_transition)
@@ -211,8 +214,8 @@ class MediaSleepTimer(BasePlugin):
             menu.closeSubMenu()
             current = viewer_ref.get()
             if self.active and current is not None:
-                anchor = self.viewer_window.get(current)
-                if anchor is not None:
+                anchor = menu.getAnchor() or menu
+                if anchor.isAttachedToWindow():
                     self.open_video_timer(anchor, viewer_ref)
 
         row.setOnClickListener(self.timer_click(open_timer))
@@ -615,16 +618,19 @@ class MediaSleepTimer(BasePlugin):
         if viewer is not None and (owner is None or owner.get() != viewer):
             return
         self.dialog_generation += 1
-        dialogs = ((self.editor_dialog, False), (self.dialog, self.dialog_is_sheet))
+        dialogs = ((self.editor_dialog, None), (self.dialog, self.dialog_kind))
         self.editor_dialog = self.dialog = self.dialog_viewer = None
-        self.dialog_is_sheet = False
-        for reference, is_sheet in dialogs:
+        self.dialog_kind = None
+        for reference, kind in dialogs:
             dialog = reference.get() if reference is not None else None
             if dialog is not None and dialog.isShowing():
                 try:
-                    if is_sheet:
+                    if kind == "sheet":
                         dialog.skipDismissAnimation()
-                    dialog.dismiss()
+                    if kind == "popup":
+                        dialog.dismiss(False)
+                    else:
+                        dialog.dismiss()
                 except Exception as error:
                     self.log(f"Could not dismiss timer dialog: {type(error).__name__}")
 
@@ -638,7 +644,9 @@ class MediaSleepTimer(BasePlugin):
             self.dialog_viewer = viewer_ref
             self.show_timer_panel(anchor, viewer_ref)
         except Exception as error:
-            self.log(f"Could not open native timer sheet: {type(error).__name__}: {error}")
+            self.log(f"Could not open native timer panel: {type(error).__name__}: {error}")
+            self.dismiss_timer_ui()
+            self.dialog_viewer = viewer_ref
             try:
                 self.show_timer_fallback(anchor, viewer_ref)
             except Exception as fallback_error:
@@ -680,22 +688,35 @@ class MediaSleepTimer(BasePlugin):
     def show_timer_panel(self, anchor, viewer_ref):
         context = self.timer_context(anchor, viewer_ref)
         provider = self.timer_provider(viewer_ref)
-        native_sheet = jclass("org.telegram.ui.ActionBar.BottomSheet$Builder")
+        popup_factory = getattr(self, "make_video_timer_popup", None) if viewer_ref is not None else None
         timer_setting = jclass("org.telegram.ui.Cells.TextSettingsCell")
         timer_check = jclass("org.telegram.ui.Cells.TextCheckCell")
         timer_button = jclass("org.telegram.ui.Stories.recorder.ButtonWithCounterView")
-        scroll_type = jclass("androidx.core.widget.NestedScrollView")
-        layout_listener = jclass("android.view.View$OnLayoutChangeListener")
-        root = self.timer_layout(context)
-        root.setOrientation(1)
+        root = None
+        rows = []
+        if popup_factory is None:
+            root = self.timer_layout(context)
+            root.setOrientation(1)
         compact = viewer_ref is not None
         chosen = self.last_minutes
         custom = chosen if chosen not in PRESETS else None
         initial_finish = self.last_finish
 
         def add(view, height, sides=0, top=0, bottom=0):
-            root.addView(view, self.layout_helper.createLinear(
-                jint(-1), jint(height), jint(51), jint(sides), jint(top), jint(sides), jint(bottom)))
+            params = self.layout_helper.createLinear(
+                jint(-1), jint(height), jint(51), jint(sides), jint(top), jint(sides), jint(bottom))
+            if root is None:
+                rows.append((view, params))
+            else:
+                root.addView(view, params)
+
+        if popup_factory is not None:
+            heading = self.text_view(context)
+            heading.setText("睡眠定时")
+            heading.setTextSize(16)
+            heading.setGravity(19)
+            heading.setTextColor(self.timer_color(self.theme.key_dialogTextBlack, provider))
+            add(heading, 38, 16)
 
         duration = timer_setting(context, provider)
         make_capsule = getattr(self, "make_timer_capsule", None)
@@ -808,57 +829,98 @@ class MediaSleepTimer(BasePlugin):
             custom = minutes if minutes not in PRESETS else None
             repaint_slider()
 
-        duration.setOnClickListener(self.timer_click(
-            lambda view: self.edit_timer_minutes(anchor, viewer_ref, chosen, use_custom)))
-        builder = (native_sheet(context, False, provider, VIDEO_SHEET_COLOR)
-                   if provider is not None else native_sheet(context))
-        builder.setTitle("睡眠定时")
-        scroll = scroll_type(context)
-        scroll.setVerticalScrollBarEnabled(False)
-        scroll.addView(root, jclass("android.widget.FrameLayout$LayoutParams")(-1, -2))
-        builder.setCustomView(scroll)
-        sheet = builder.create()
-        sheet.scrollNavBar = True
+        if popup_factory is not None:
+            panel, present = popup_factory(anchor, rows, provider)
+            self.dialog_kind = "popup"
+        else:
+            native_sheet = jclass("org.telegram.ui.ActionBar.BottomSheet$Builder")
+            builder = (native_sheet(context, False, provider, VIDEO_SHEET_COLOR)
+                       if provider is not None else native_sheet(context))
+            builder.setTitle("睡眠定时")
+            scroll_type = jclass("androidx.core.widget.NestedScrollView")
+            layout_listener = jclass("android.view.View$OnLayoutChangeListener")
+            scroll = scroll_type(context)
+            scroll.setVerticalScrollBarEnabled(False)
+            scroll.addView(root, jclass("android.widget.FrameLayout$LayoutParams")(-1, -2))
+            builder.setCustomView(scroll)
+            panel = builder.create()
+            panel.scrollNavBar = True
 
-        class SheetLayoutListener(dynamic_proxy(layout_listener)):
-            def onLayoutChange(self, view, left, top, right, bottom, old_left, old_top, old_right, old_bottom):
-                sheet.setCanDismissWithSwipe(root.getMeasuredHeight() <= bottom - top)
+            class SheetLayoutListener(dynamic_proxy(layout_listener)):
+                def onLayoutChange(self, view, left, top, right, bottom, old_left, old_top, old_right, old_bottom):
+                    panel.setCanDismissWithSwipe(root.getMeasuredHeight() <= bottom - top)
 
-        scroll.addOnLayoutChangeListener(SheetLayoutListener())
-        sheet.show()
-        if not sheet.isShowing():
-            raise RuntimeError("Nagram did not show the bottom sheet")
-        self.dialog = self.weak(sheet)
-        self.dialog_is_sheet = True
+            scroll.addOnLayoutChangeListener(SheetLayoutListener())
+            present = panel.show
+            self.dialog_kind = "sheet"
+        self.dialog = self.weak(panel)
+        present()
+        if not panel.isShowing():
+            raise RuntimeError("Nagram did not show the timer panel")
+
+        generation = self.dialog_generation
+
+        def edit_duration(_view):
+            if popup_factory is None:
+                self.edit_timer_minutes(anchor, viewer_ref, chosen, use_custom)
+                return
+            panel.dismiss(False)
+
+            def resume():
+                self.editor_dialog = None
+                viewer = viewer_ref.get()
+                if viewer is not None and viewer.isVisible() and anchor.isAttachedToWindow():
+                    present()
+                    update_running_state()
+                    schedule_refresh()
+
+            callback = lambda: self.run_timer_dialog_step(generation, resume, 120)
+            try:
+                self.edit_timer_minutes(anchor, viewer_ref, chosen, use_custom, on_dismiss=callback)
+            except Exception:
+                callback()
+                raise
+
+        duration.setOnClickListener(self.timer_click(edit_duration))
 
         def begin(view):
             if self.active:
                 self.start_timer(chosen, bool(finish.isChecked()), viewer_ref)
-            sheet.dismiss()
+            panel.dismiss()
 
         def stop_timer(view):
             self.clear()
-            sheet.dismiss()
+            panel.dismiss()
 
         start.setOnClickListener(self.timer_click(begin))
         cancel.setOnClickListener(self.timer_click(stop_timer))
 
+        refresh_pending = False
+
+        def schedule_refresh():
+            nonlocal refresh_pending
+            if not refresh_pending and self.session is not None:
+                refresh_pending = True
+                run_on_ui_thread(refresh, 1000)
+
+        def update_running_state():
+            is_running = self.session is not None
+            status.setVisibility(0 if is_running else 8)
+            cancel.setVisibility(0 if is_running else 8)
+            update_status()
+            start.setText("重新定时" if is_running else "开始定时")
+
         def refresh():
+            nonlocal refresh_pending
+            refresh_pending = False
             try:
-                if not self.active or not sheet.isShowing():
-                    return
-                is_running = self.session is not None
-                status.setVisibility(0 if is_running else 8)
-                cancel.setVisibility(0 if is_running else 8)
-                update_status()
-                start.setText("重新定时" if is_running else "开始定时")
-                if is_running:
-                    run_on_ui_thread(refresh, 1000)
+                if self.active and panel.isShowing():
+                    update_running_state()
+                    schedule_refresh()
             except Exception as error:
                 self.log(f"Timer status update failed: {type(error).__name__}")
 
-        if self.session is not None:
-            run_on_ui_thread(refresh, 1000)
+        schedule_refresh()
 
     def native_timer_alert(self, context, viewer_ref):
         provider = self.timer_provider(viewer_ref)
@@ -875,7 +937,7 @@ class MediaSleepTimer(BasePlugin):
             raise RuntimeError("Nagram did not show the alert")
         return dialog
 
-    def edit_timer_minutes(self, anchor, viewer_ref, selected, accept):
+    def edit_timer_minutes(self, anchor, viewer_ref, selected, accept, on_dismiss=None):
         context = self.timer_context(anchor, viewer_ref)
         layout = self.timer_layout(context)
         layout.setOrientation(1)
@@ -896,7 +958,15 @@ class MediaSleepTimer(BasePlugin):
         builder.setView(layout)
         builder.setPositiveButton("确定", None)
         builder.setNegativeButton("取消", None)
-        dialog = self.show_native_timer_alert(builder, viewer_ref)
+        if on_dismiss is not None:
+            dismiss_listener = jclass("android.content.DialogInterface$OnDismissListener")
+
+            class EditorDismiss(dynamic_proxy(dismiss_listener)):
+                def onDismiss(self, _dialog):
+                    on_dismiss()
+
+            builder.setOnDismissListener(EditorDismiss())
+        dialog = self.show_native_timer_alert(builder, viewer_ref if on_dismiss is None else None)
         self.editor_dialog = self.weak(dialog)
         button = dialog.getButton(-1)
 
@@ -947,7 +1017,7 @@ class MediaSleepTimer(BasePlugin):
 
         builder.setItems(self.timer_labels(options), OptionsListener())
         self.dialog = self.weak(self.show_native_timer_alert(builder, viewer_ref))
-        self.dialog_is_sheet = False
+        self.dialog_kind = None
 
     def start_timer(self, minutes, finish, viewer_ref):
         self.clear()
