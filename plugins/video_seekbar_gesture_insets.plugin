@@ -1230,6 +1230,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         self.bookmark_focus = None
         self.bookmark_chat_ref = None
         self.bookmark_active_chat = None
+        self.bookmark_list_touch = None
         self.bookmark_indices = {}
         self.bookmark_jobs = {}
         self.bookmark_history = {}
@@ -3800,12 +3801,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         account = int(chat.getCurrentAccount())
         owner = int(self.bookmark_users.getInstance(account).getClientUserId())
         listing = chat.getChatListView()
+        self.detach_bookmark_list_touch()
         self.bookmark_chat_ref = self.weak_reference(chat)
         self.bookmark_press = None
         self.bookmark_active_chat = ((self.weak_reference(listing), account, chat.getDialogId() != owner)
                                      if listing is not None else None)
         self.bookmark_draw_cache.clear()
         self.bookmark_share_hits.clear()
+        if self.bookmark_active_chat is not None and self.bookmark_active_chat[2]:
+            self.attach_bookmark_list_touch(listing)
         changed_from_saved = self.bookmark_previous_chat == (account, owner)
         self.bookmark_previous_chat = account, int(chat.getDialogId())
         self.request_bookmark_index(account, refresh=changed_from_saved)
@@ -3944,11 +3948,50 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
 
     def bookmark_bounds_above_share(self, cell):
         bottom = round(cell.getSideButtonStartY()) - self.dp(4)
-        size = min(self.dp(32), bottom)
-        if size < self.dp(18):
-            return None
-        left = round(cell.getSideButtonStartX() + (self.dp(32) - size) / 2)
+        size = self.dp(32)
+        left = round(cell.getSideButtonStartX())
         return left, bottom - size, size
+
+    def attach_bookmark_list_touch(self, listing):
+        plugin = self
+        interface = jclass("androidx.recyclerview.widget.RecyclerView$OnItemTouchListener")
+
+        class Listener(dynamic_proxy(interface)):
+            def onInterceptTouchEvent(self, recycler, event):
+                if event.getActionMasked() != 0:
+                    return False
+                return plugin.start_overhanging_bookmark(recycler, event.getX(), event.getY())
+
+            def onTouchEvent(self, recycler, event):
+                pressed = plugin.bookmark_press
+                if pressed is not None and (cell := pressed[0].get()) is not None:
+                    plugin.handle_bookmark_touch(
+                        cell, event.getActionMasked(), event.getX() - cell.getX(),
+                        event.getY() - cell.getY() - cell.getPaddingTopAnimated())
+
+            def onRequestDisallowInterceptTouchEvent(self, disallow):
+                pass
+
+        listener = Listener()
+        listing.addOnItemTouchListener(listener)
+        self.bookmark_list_touch = self.weak_reference(listing), listener
+
+    def detach_bookmark_list_touch(self):
+        binding, self.bookmark_list_touch = self.bookmark_list_touch, None
+        if binding is not None and (listing := binding[0].get()) is not None:
+            listing.removeOnItemTouchListener(binding[1])
+
+    def start_overhanging_bookmark(self, listing, x, y):
+        if not self.active or self.bookmark_active_chat is None or self.bookmark_active_chat[0].get() != listing:
+            return False
+        for ref, _, (left, top, size) in self.bookmark_share_hits.values():
+            if top >= 0 or (cell := ref.get()) is None or cell.getParent() != listing or y >= cell.getY():
+                continue
+            local_x = x - cell.getX()
+            local_y = y - cell.getY() - cell.getPaddingTopAnimated()
+            if left <= local_x < left + size and top <= local_y < top + size:
+                return self.handle_bookmark_touch(cell, 0, local_x, local_y)
+        return False
 
     def chat_bookmark_members(self, cell, message, group=None):
         if group is None:
@@ -3996,8 +4039,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
         if canvas.quickReject(share_x, share_y, share_x + diameter, share_y + diameter, self.bookmark_clip_edge):
             return
         bounds = self.bookmark_bounds_above_share(cell)
-        if bounds is None:
-            return
         left, top, size = bounds
         if canvas.quickReject(left, top, left + size, top + size, self.bookmark_clip_edge):
             return
@@ -4029,7 +4070,12 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
 
     def touch_chat_bookmark(self, param):
         cell, event = param.thisObject, param.args[0]
-        action = event.getActionMasked()
+        if event.getActionMasked() != 0 and self.bookmark_press is None:
+            return
+        if self.handle_bookmark_touch(cell, event.getActionMasked(), cell.getEventX(event), cell.getEventY(event)):
+            param.setResult(self.boolean(True))
+
+    def handle_bookmark_touch(self, cell, action, x, y):
         pressed = self.bookmark_press
         if action == 0:
             self.bookmark_press = None
@@ -4039,12 +4085,11 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             delegate = cell.getDelegate()
             if delegate is not None and not delegate.canPerformActions():
                 return
-            x, y = cell.getEventX(event), cell.getEventY(event)
             left, top, size = bounds
             # Match the native share hitbox and divide overlapping padding in the gap.
             split = (top + size + cell.getSideButtonStartY()) / 2
             bottom = min(top + self.dp(38), split)
-            hit_top = max(0, bottom - self.dp(24) - self.dp(38))
+            hit_top = max(min(0, top), bottom - self.dp(24) - self.dp(38))
             if not (left - self.dp(24) <= x <= left + self.dp(40) and hit_top <= y < bottom):
                 return
             if not left <= x < left + size and cell.isInsideBackground(x, y):
@@ -4064,15 +4109,14 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             return
         elif action == 1:
             self.bookmark_press = None
-            if not pressed[4] and max(abs(cell.getEventX(event) - pressed[2]),
-                                      abs(cell.getEventY(event) - pressed[3])) <= self.dp(8):
+            if not pressed[4] and max(abs(x - pressed[2]), abs(y - pressed[3])) <= self.dp(8):
                 self.activate_chat_bookmark(cell, pressed[1], False)
         elif action in (3, 5):
             self.bookmark_press = None
-        elif action == 2 and max(abs(cell.getEventX(event) - pressed[2]), abs(cell.getEventY(event) - pressed[3])) > self.dp(8):
+        elif action == 2 and max(abs(x - pressed[2]), abs(y - pressed[3])) > self.dp(8):
             pressed[4] = True
             self.bookmark_press = None
-        param.setResult(self.boolean(True))
+        return True
 
     def activate_chat_bookmark(self, cell, message, hold):
         chat = self.bookmark_chat_ref.get() if self.bookmark_chat_ref is not None else None
@@ -8479,6 +8523,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
             if transition is not None and (control := transition[0].get()) is not None:
                 control.setSeekBarTransitionEnabled(transition[1])
             active = self.bookmark_active_chat
+            self.detach_bookmark_list_touch()
             self.bookmark_active_chat = None
             self.bookmark_chat_ref = self.bookmark_press = self.bookmark_focus = None
             self.bookmark_share_hits.clear()

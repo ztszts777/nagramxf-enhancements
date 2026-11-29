@@ -2,7 +2,7 @@
 
 ## Requirements {#requirements}
 
-- v1.8.0 requires **NagramXF 13.2.2 or newer** with the plugin engine. APK interface checks use **13.2.2.1253** (`2e129a7`, `arm64-v8a`). [NagramXF build source](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
+- v1.8.1 requires **NagramXF 13.2.2 or newer** with the plugin engine. APK interface checks use **13.2.2.1253** (`2e129a7`, `arm64-v8a`). [NagramXF build source](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
 - NagramXF 12.10.1 users can keep using the [v1.7.1 public release](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1).
 
 ## Install the plugin {#install}

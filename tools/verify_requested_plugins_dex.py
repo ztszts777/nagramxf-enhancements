@@ -809,7 +809,15 @@ expected[ui + "Cells/ChatMessageCell;"].update({
     ("hasGradientService", "()Z"),
     ("onTouchEvent", "(Landroid/view/MotionEvent;)Z"), ("getEventX", "(Landroid/view/MotionEvent;)F"),
     ("getEventY", "(Landroid/view/MotionEvent;)F"), ("getDelegate", f"(){ui}Cells/ChatMessageCell$ChatMessageCellDelegate;"),
+    ("getPaddingTopAnimated", "()F"),
 })
+
+recycler = "Landroidx/recyclerview/widget/RecyclerView"
+recycler_touch = recycler + "$OnItemTouchListener;"
+expected[recycler + ";"] = {
+    ("addOnItemTouchListener", f"({recycler_touch})V"),
+    ("removeOnItemTouchListener", f"({recycler_touch})V"),
+}
 expected[ui + "Cells/ChatMessageCell$ChatMessageCellDelegate;"] = {("canPerformActions", "()Z")}
 expected[group].add(("isDocuments", "Z"))
 expected.setdefault(msg + "MessageObject$GroupedMessagePosition;", set()).add(("last", "Z"))

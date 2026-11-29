@@ -2,7 +2,7 @@
 
 ## Why is the Plugins menu missing? {#plugins-menu}
 
-Make sure you are using a NagramXF build with the plugin engine. v1.8.0 requires NagramXF 13.2.2 or newer. The [installation guide](/installation) lists the tested build and the older release.
+Make sure you are using a NagramXF build with the plugin engine. v1.8.1 requires NagramXF 13.2.2 or newer. The [installation guide](/installation) lists the tested build and the older release.
 
 ## Why do I see duplicate controls? {#duplicate-controls}
 

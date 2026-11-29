@@ -2,7 +2,7 @@
 
 ## 找不到插件入口怎么办？ {#plugins-menu}
 
-确认安装的是带插件引擎的 NagramXF。插件 v1.8.0 要求 NagramXF 13.2.2 或更新版本。已核验的客户端和旧版入口见[安装指南](/zh-cn/installation)。
+确认安装的是带插件引擎的 NagramXF。插件 v1.8.1 要求 NagramXF 13.2.2 或更新版本。已核验的客户端和旧版入口见[安装指南](/zh-cn/installation)。
 
 ## 为什么会出现重复控件？ {#duplicate-controls}
 

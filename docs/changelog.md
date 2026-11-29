@@ -2,15 +2,14 @@
 
 This page summarizes major changes. The [full development history](/zh-cn/changelog) includes intermediate versions. Downloadable packages and individual release notes are listed on [GitHub Releases](https://github.com/ztszts777/nagramxf-enhancements/releases).
 
-## v1.8.0 · Client requirement and feature updates {#v180}
+## v1.8.1 · Client requirement and feature updates {#v181}
 
 This version requires NagramXF 13.2.2 or newer with the plugin engine. APK interface checks use build 1253. The changes below are relative to the previous public release, v1.7.1.
 
 - **Client and tablet layouts.** Support the newer NagramXF beta. Use a compact toolbar in large windows and offer separate rotation settings for opening and switching media.
 - **Player and shared media.** Refine speed, quality, playback mode, and sleep timer menus. Preload thumbnails and shared media pages. Skip deleted entries with missing local files. Support the newer picture-in-picture and media controls, and preserve the video aspect ratio in grid previews.
-- **Chats and files.** Add optional three-line filenames that keep both ends visible. Add separate switches for bookmark enhancements, chat-folder return, cache limit checks, and shared media preloading. K-to-W formatting follows the native Show full numbers setting.
+- **Chats and files.** Add optional three-line filenames that keep both ends visible. Add separate switches for bookmark enhancements, chat-folder return, cache limit checks, and shared media preloading. The plugin settings provide a shortcut to the native Show full numbers setting for K-to-W formatting. The chat bookmark uses the same 32 dp diameter as Forward, including grouped files, with a matching touch target.
 - **Settings and documentation.** Use native settings controls. Both languages list every setting and its default. Importing an update keeps saved plugin preferences.
-- **Chat navigation.** Restore the native jump-to-latest button and remove the experimental undo.
 
 Files can still deselect immediately in NagramXF 13.2.2.1253 with the plugin disabled.
 

@@ -30,7 +30,7 @@ __id__ = "nagramxf_media_suite"
 __name__ = "NagramXF Enhancements"
 __description__ = "Media playback, filters and chat UI · 播放器、消息过滤与聊天界面"
 __author__ = "ztszts777 / TGFastViewer by dunxuan"
-__version__ = "1.8.0"
+__version__ = "1.8.1"
 __app_version__ = ">=13.2.2"
 
 LANGUAGE_AUTO, LANGUAGE_CHINESE, LANGUAGE_ENGLISH = range(3)

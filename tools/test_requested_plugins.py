@@ -2261,6 +2261,26 @@ def touch_bookmark(action, x=176, y=42):
 
 
 try:
+    group.isDocuments = True
+    bubble.getCurrentMessagesGroup = lambda: group
+    bubble.getCurrentPosition = lambda: Obj(last=True)
+    bubble.getSideButtonStartY = lambda: 27
+    bubble.getY, bubble.getX = lambda: 120, lambda: 0
+    bubble.getPaddingTopAnimated = lambda: 0
+    native_share_draw()
+    assert bookmarks.chat_bookmark_bounds(bubble) == (160, -9, 32)
+    assert drawn_stars[-4][:6] == (160, -9, 192, 23, 16.0, 16.0)
+    assert not bookmarks.start_overhanging_bookmark(listing, 159, 116)
+    assert bookmarks.start_overhanging_bookmark(listing, 176, 116)
+    assert bookmarks.handle_bookmark_touch(bubble, 1, 176, -4)
+    callbacks.pop()()
+    assert clicks == [False]
+    clicks.clear()
+    assert not touch_bookmark(0, 176, 27)
+    group.isDocuments = False
+    bubble.getCurrentMessagesGroup = lambda: None
+    bubble.getSideButtonStartY = lambda: 64.0
+    native_share_draw()
     for x, y in ((136, 42), (200, 42), (176, 0), (176, 61)):
         assert touch_bookmark(0, x, y) and touch_bookmark(1, x, y)
         callbacks.pop()()
