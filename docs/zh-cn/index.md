@@ -31,4 +31,4 @@ features:
     linkText: 收藏与聊天功能
 ---
 
-v1.8.1需要带插件引擎的 NagramXF 13.2.2 或更新版本。[查看适配版本和安装步骤](/zh-cn/installation)。
+v1.8.19 需要带插件引擎的 NagramXF 13.2.2 或更新版本。[查看适配版本和安装步骤](/zh-cn/installation)。

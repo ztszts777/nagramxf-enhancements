@@ -92,8 +92,6 @@
   "播完停止": "Stop after this",
   "播放模式": "Playback mode",
   "暂时无法在后台播放这个视频": "This video could not be played in the background",
-  "请在系统设置中允许 NagramXF 使用画中画": "Allow NagramXF to use picture-in-picture in system settings",
-  "系统小窗暂不可用，请在视频开始播放后重试": "Picture-in-picture is unavailable. Retry once the video starts",
   "停止后台播放": "Stop background playback",
   "缩略图记忆范围": "Remember sidebar state",
   "全局记忆": "Globally",

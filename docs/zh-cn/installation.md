@@ -2,7 +2,7 @@
 
 ## 版本要求 {#requirements}
 
-- v1.8.1 需要带插件引擎的 **NagramXF 13.2.2 或更新版本**。APK 接口使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）核验。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
+- v1.8.19 需要带插件引擎的 **NagramXF 13.2.2 或更新版本**。APK 接口使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）核验。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
 - NagramXF 12.10.1 用户可继续用 [v1.7.1 公开版](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)。
 
 ## 安装插件 {#install}

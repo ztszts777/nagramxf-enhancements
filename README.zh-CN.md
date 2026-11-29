@@ -27,11 +27,11 @@
 
 ## 自上一个公开版以来的改动
 
-v1.8.1 相比 v1.7.1 更新了新版 NagramXF 和大屏播放布局、媒体预加载与弹窗。新增可选三行文件名，并补齐收藏、返回文件夹、缓存清理和媒体库预加载的独立开关。聊天收藏按钮与原生转发按钮同尺寸，合并文件消息也能完整点击。[完整更新记录](CHANGELOG.md)
+v1.8.19 修复画中画收起控件的时机、平板横屏放大小窗时的黑边、返回聊天跳底，以及相邻媒体预加载和媒体库预加载中断。[完整更新记录](CHANGELOG.md)
 
 ## 兼容性
 
-v1.8.1要求 **NagramXF 13.2.2 或更新版本**及插件引擎。APK 接口核验使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）。旧版客户端可继续使用 v1.7.1。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7) · [v1.7.1](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)
+v1.8.19 需要 **NagramXF 13.2.2 或更新版本**及插件引擎。APK 接口核验使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）。旧版客户端可继续使用 v1.7.1。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7) · [v1.7.1](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)
 
 ## 源码与构建
 

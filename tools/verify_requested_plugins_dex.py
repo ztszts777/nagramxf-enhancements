@@ -33,17 +33,7 @@ events = msg + "NotificationCenter;"
 obj_array = "[Ljava/lang/Object;"
 array_list = "Ljava/util/ArrayList;"
 view = "Landroid/view/View;"
-pip = msg + "pip/"
-pip_source = pip + "PipSource;"
-pip_controller = pip + "PipActivityController;"
-pip_builder = pip + "PipSource$Builder;"
-pip_action_listener = pip + "activity/IPipActivityActionListener;"
-pip_activity_handler = pip + "activity/IPipActivityHandler;"
 media_session = "Landroid/support/v4/media/session/MediaSessionCompat;"
-exo_player = "Lcom/google/android/exoplayer2/Player;"
-connector = "Lcom/google/android/exoplayer2/ext/mediasession/MediaSessionConnector;"
-provider = connector.removesuffix(";") + "$MediaMetadataProvider;"
-custom_provider = connector.removesuffix(";") + "$CustomActionProvider;"
 metadata = "Landroid/support/v4/media/MediaMetadataCompat;"
 metadata_builder = "Landroid/support/v4/media/MediaMetadataCompat$Builder;"
 receiver = msg + "ImageReceiver;"
@@ -106,7 +96,7 @@ expected = {
              ("captionTextViewSwitcher", ui + "PhotoViewer$CaptionTextViewSwitcher;"),
              ("navigationBar", view), ("actionBarBackButton", "Landroid/widget/ImageView;"),
              ("photoViewerWebView", ui + "Components/PhotoViewerWebView;"),
-             ("pipSource", pip_source), ("pipPlaceholderView", view), ("menuItem", menu),
+             ("menuItem", menu),
              ("sendItem", menu),
              ("galleryGap", ui + "ActionBar/ActionBarPopupWindow$GapView;"),
              ("speedGap", ui + "ActionBar/ActionBarPopupWindow$GapView;"),
@@ -119,7 +109,7 @@ expected = {
              ("isInline", "Z"), ("currentEditMode", "I"), ("isEmbedVideo", "Z"),
              ("containerView", drawer),
              ("videoWidth", "I"), ("videoHeight", "I"), ("videoSizeSet", "Z"),
-             ("aspectRatioFrameLayout", "Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"),
+             ("aspectRatioFrameLayout", "Lorg/telegram/ui/AspectRatioFrameLayout;"),
              ("getCurrentMessageObject", f"(){msg_obj}"),
              ("preparePlayer", f"({array_list}Landroid/net/Uri;ZZ{msg}MediaController$SavedFilterState;ZJ)V"),
              ("updatePlayerState", "(ZI)V"), ("switchToPip", "(Z)V"),
@@ -168,13 +158,11 @@ expected = {
              ("isActionBarVisible", "Z"), ("actionBar", ui + "ActionBar/ActionBar;"),
              ("photoProgressViews", "[Lorg/telegram/ui/PhotoViewer$PhotoProgressView;"),
              ("onUserLeaveHint", "()V"), ("isVisible", "()Z"),
-             ("pipHidePrimaryWindowView", "(Ljava/lang/Runnable;)V"),
-             ("pipShowPrimaryWindowView", "(Ljava/lang/Runnable;)V"),
              ("windowView", "Landroid/widget/FrameLayout;"), ("currentIndex", "I"), ("manuallyPaused", "Z"),
              ("Instance", viewer), ("Instance2", viewer), ("PipInstance", viewer),
              ("setParentActivity", f"(Landroid/app/Activity;{ui}ActionBar/BaseFragment;{ui}ActionBar/Theme$ResourcesProvider;)V"),
-             ("getVideoPlayer", f"(){player}"), ("pipIsAvailable", "()Z"), ("videoPlayer", player),
-             ("firstFrameRendered", "Z"), ("textureUploaded", "Z"), ("windowViewSkipRender", "Z"),
+             ("getVideoPlayer", f"(){player}"), ("videoPlayer", player),
+             ("firstFrameRendered", "Z"), ("textureUploaded", "Z"),
              ("onPause", "()V"), ("onResume", "()V"), ("destroyPhotoViewer", "()V"),
              ("releasePlayer", "(Z)V")},
     window: {("onLayout", "(ZIIII)V"), ("this$0", viewer),
@@ -235,14 +223,14 @@ expected = {
     player: {("isLooping", "()Z"), ("setLooping", "(Z)V"), ("isPlaying", "()Z"), ("pause", "()V"),
              ("getVolume", "()F"), ("setVolume", "(F)V"),
              ("onRenderedFirstFrame", "()V"),
-             ("maybeReportPlayerState", "()V"), ("seekTo", "(J)V"),
+             ("maybeReportPlayerState", "()V"), ("seekTo", "(J)V"), ("seekTo", "(JZ)V"),
              ("setTextureView", "(Landroid/view/TextureView;)V"),
              ("onSurfaceDestroyed", "(Landroid/graphics/SurfaceTexture;)Z"),
              ("setSurfaceView", "(Landroid/view/SurfaceView;)V"), ("setMute", "(Z)V"),
              ("setSurface", "(Landroid/view/Surface;)V"),
-             ("trackSelector", "Lcom/google/android/exoplayer2/trackselection/MappingTrackSelector;"),
-             ("player", "Lcom/google/android/exoplayer2/ExoPlayer;"),
-             ("onPositionDiscontinuity", "(Lcom/google/android/exoplayer2/Player$PositionInfo;Lcom/google/android/exoplayer2/Player$PositionInfo;I)V")},
+             ("trackSelector", "Landroidx/media3/exoplayer/trackselection/MappingTrackSelector;"),
+             ("player", "Landroidx/media3/exoplayer/ExoPlayer;"),
+             ("onPositionDiscontinuity", "(Landroidx/media3/common/Player$PositionInfo;Landroidx/media3/common/Player$PositionInfo;I)V")},
     ui + "Components/AudioPlayerAlert;": {
         ("<init>", f"(Landroid/content/Context;{ui}ActionBar/Theme$ResourcesProvider;)V"),
         ("buttons", f"[{view}"), ("updateColors", "()V"),
@@ -262,9 +250,9 @@ expected = {
                              ("pauseMessage", f"({msg_obj}Z)Z")},
     ui + "DialogsActivity;": {("didReceivedNotification", f"(II{obj_array})V")},
     msg + "MessagesStorage;": {("getMessageLegit", f"(JJ){tl}Message;"),
-                              ("getStorageQueue", f"(){msg}DispatchQueue;"),
+                              ("getStorageQueue", f"(){msg}DispatchQueue2;"),
                               ("getDatabase", "()Lorg/telegram/SQLite/SQLiteDatabase;")},
-    msg + "DispatchQueue;": {("postRunnable", "(Ljava/lang/Runnable;)Z")},
+    msg + "DispatchQueue2;": {("postRunnable", "(Ljava/lang/Runnable;)Z")},
     msg + "MessagesController;": {("removeDeletedMessagesFromArray", f"(J{array_list})V"),
                                   ("getNotificationsSettings", "(I)Landroid/content/SharedPreferences;"),
                                   ("isPeerNoForwards", "(J)Z"), ("ignoreSetOnline", "Z"),
@@ -323,6 +311,7 @@ expected = {
     },
     "Ltw/nekomimi/nekogram/NekoConfig;": {
         ("disableNumberRounding", "Ltw/nekomimi/nekogram/config/ConfigItem;"),
+        ("autoPauseVideo", "Ltw/nekomimi/nekogram/config/ConfigItem;"),
     },
     "Ltw/nekomimi/nekogram/config/ConfigItem;": {("Bool", "()Z"), ("toggleConfigBool", "()Z")},
     utility_callback: {("run", "(Ljava/lang/Object;)V")},
@@ -342,7 +331,7 @@ expected = {
         ("createView", f"(Landroid/content/Context;){view}"),
         ("plugin", "Lcom/exteragram/messenger/plugins/Plugin;"),
         ("listView", ui + "Components/UniversalRecyclerView;"),
-        ("resetItem", menu),
+        ("resetItem", ui + "ActionBar/SimpleActionBarMenuItem;"),
     },
     "Lcom/exteragram/messenger/plugins/PluginsController;": {
         ("setPluginSetting", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V"),
@@ -386,7 +375,7 @@ expected = {
 }
 expected[msg + "browser/Browser;"] = {("openUrlInSystemBrowser", "(Landroid/content/Context;Ljava/lang/String;)V")}
 expected[msg + "R$drawable;"].add(("msg_link", "I"))
-expected[ui + "LaunchActivity;"] = {("getPipController", f"(){pip_controller}"), ("onPause", "()V"), ("onResume", "()V"),
+expected[ui + "LaunchActivity;"] = {("onPause", "()V"), ("onResume", "()V"),
                                    ("switchToAccount", "(IZ)V"),
                                    ("handleIntentInternal", f"(Landroid/content/Intent;ZZZ{msg}browser/Browser$Progress;ZZ)Z"),
                                    ("onNewIntent", f"(Landroid/content/Intent;{msg}browser/Browser$Progress;)V")}
@@ -464,8 +453,7 @@ expected[receiver] = {("getParentObject", "()Ljava/lang/Object;"), ("getParentVi
                       ("setImageBitmapByKey", "(Landroid/graphics/drawable/Drawable;Ljava/lang/String;IZI)Z"),
                       ("getThumbBitmapSafe", f"(){image_holder}"), ("getBitmapSafe", f"(){image_holder}")}
 expected[image_holder] = {("bitmap", "Landroid/graphics/Bitmap;"), ("release", "()V")}
-expected[msg + "AndroidUtilities;"] = {("checkPipPermissions", "(Landroid/content/Context;)Z"),
-                                      ("findActivity", "(Landroid/content/Context;)Landroid/app/Activity;"),
+expected[msg + "AndroidUtilities;"] = {                                      ("findActivity", "(Landroid/content/Context;)Landroid/app/Activity;"),
                                       ("needShowPasscode", "(Z)Z")}
 expected[msg + "FileLoader;"] = {("getClosestPhotoSizeWithSize", f"({array_list}I){tl}PhotoSize;")}
 expected[tl + "Photo;"] = {("sizes", array_list)}
@@ -498,10 +486,10 @@ expected[msg_obj].update({("photoThumbs", array_list), ("photoThumbsObject", "Lo
                           ("getPhoto", f"(){tl}Photo;")})
 music_service = msg + "MusicPlayerService"
 playback_builder = "Landroid/support/v4/media/session/PlaybackStateCompat$Builder;"
-exo = "Lcom/google/android/exoplayer2/"
-expected[exo + "PlaybackParameters;"] = {("<init>", "(FF)V"), ("pitch", "F")}
-track_params = exo + "trackselection/TrackSelectionParameters;"
-track_builder = exo + "trackselection/TrackSelectionParameters$Builder;"
+media3 = "Landroidx/media3/common/"
+expected[media3 + "PlaybackParameters;"] = {("<init>", "(FF)V"), ("pitch", "F")}
+track_params = media3 + "TrackSelectionParameters;"
+track_builder = media3 + "TrackSelectionParameters$Builder;"
 expected[music_service + ";"] = {
     ("mediaSession", media_session), ("playbackState", playback_builder), ("foregroundServiceIsStarted", "Z"),
     ("createNotification", f"({msg_obj}Z)V"), ("updatePlaybackState", "(J)V"),
@@ -518,54 +506,15 @@ expected[msg + "NotificationsController;"] = {
 expected[msg + "MediaController;"].update({
     ("injectVideoPlayer", f"({player}{msg_obj})V"), ("cleanupPlayer", "(ZZ)V"), ("cleanupPlayer", "(ZZZZ)V"),
     ("setCurrentVideoVisible", "(Z)V"),
-    ("setTextureView", "(Landroid/view/TextureView;Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;Landroid/widget/FrameLayout;ZLjava/lang/Runnable;)V"),
+    ("setTextureView", "(Landroid/view/TextureView;Lorg/telegram/ui/AspectRatioFrameLayout;Landroid/widget/FrameLayout;ZLjava/lang/Runnable;)V"),
     ("updateVideoState", f"({msg_obj}[IZZI)V"), ("seekToProgressMs", f"({msg_obj}J)Z"),
     ("playMessage", f"({msg_obj}Z)Z"),
 })
-expected[exo + "trackselection/TrackSelector;"] = {
+expected["Landroidx/media3/exoplayer/trackselection/TrackSelector;"] = {
     ("getParameters", f"(){track_params}"), ("setParameters", f"({track_params})V"),
 }
 expected[track_params] = {("buildUpon", f"(){track_builder}")}
 expected[track_builder] = {("setTrackTypeDisabled", f"(IZ){track_builder}"), ("build", f"(){track_params}")}
-expected[pip + "utils/PipSourceParams;"] = {("build", "()Landroid/app/PictureInPictureParams$Builder;")}
-expected[pip_source] = {
-    ("controller", pip_controller),
-    ("delegate", pip + "source/IPipSourceDelegate;"),
-    ("state2", pip + "source/PipSourceHandlerState2;"),
-    ("params", pip + "utils/PipSourceParams;"),
-    ("getPlayer", f"(){exo_player}"), ("buildPictureInPictureParams", f"(){pic_params}"),
-    ("isAvailable", "()Z"), ("invalidateAvailability", "()V"), ("invalidatePosition", "()V"),
-    ("destroy", "()V"),
-    ("remoteActions", array_list),
-}
-expected[pip_builder] = {
-    ("<init>", f"(Landroid/app/Activity;{pip}source/IPipSourceDelegate;)V"),
-    ("setTagPrefix", f"(Ljava/lang/String;){pip_builder}"), ("setContentView", f"({view}){pip_builder}"),
-    ("setPlaceholderView", f"({view}){pip_builder}"), ("setContentRatio", f"(II){pip_builder}"),
-    ("setPlayer", f"({exo_player}){pip_builder}"), ("setNeedMediaSession", f"(Z){pip_builder}"),
-    ("build", f"(){pip_source}"),
-}
-expected[pip_controller] = {
-    ("mediaSession", media_session), ("maxPrioritySource", pip_source),
-    ("onMaxPrioritySourceChanged", f"({pip_source}{pip_source})V"),
-    ("activity", "Landroid/app/Activity;"), ("getHandler", f"(){pip_activity_handler}"),
-    ("addActionListener", f"(Ljava/lang/String;{pip_action_listener})V"),
-    ("removeActionListener", f"(Ljava/lang/String;{pip_action_listener})V"),
-    ("mediaSessionConnector", connector),
-}
-expected[pip + "PipActivityHandler;"] = {
-    ("dispatchStartEnterPip", "()V"), ("isInPictureInPictureModeInternal", "Z"),
-    ("activity", "Landroid/app/Activity;"),
-    ("manualEnterPictureInPictureModeInternal", "()V"),
-    ("onStop", "()V"),
-}
-expected[pip + "source/PipSourceHandlerState2;"] = {
-    ("source", pip_source), ("onPipStashStart", "()V"), ("onPipStashEnd", "()V"),
-}
-expected[pip + "utils/PipActions;"] = {
-    ("create", "(Landroid/content/Context;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Landroid/graphics/drawable/Icon;)Landroid/app/RemoteAction;"),
-}
-expected[pip_action_listener] = {("onPipAction", "(I)V")}
 expected[media_session] = {
     ("setMetadata", "(Landroid/support/v4/media/MediaMetadataCompat;)V"),
     ("setActive", "(Z)V"),
@@ -576,14 +525,6 @@ expected[media_session] = {
 expected["Landroid/support/v4/media/session/MediaControllerCompat;"] = {
     ("getSessionActivity", "()Landroid/app/PendingIntent;"),
 }
-expected[connector] = {
-    ("mediaMetadataProvider", provider),
-    ("setMediaMetadataProvider", f"({provider})V"),
-    ("invalidateMediaSessionMetadata", "()V"),
-    ("customActionProviders", f"[{custom_provider}"),
-    ("setCustomActionProviders", f"([{custom_provider})V"),
-}
-expected[provider] = {("getMetadata", f"({exo_player}){metadata}")}
 expected[metadata_builder] = {
     ("putBitmap", f"(Ljava/lang/String;Landroid/graphics/Bitmap;){metadata_builder}"),
 }
@@ -623,9 +564,9 @@ expected[chat].update({("onResume", "()V"), ("onPause", "()V"), ("onFragmentDest
 expected[msg_obj].add(("getGroupId", "()J"))
 expected["Landroidx/core/widget/NestedScrollView;"] = {("<init>", "(Landroid/content/Context;)V")}
 expected[ui + "Components/QuoteSpan$QuoteStyleSpan;"] = set()
-expected["Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"] = {("onMeasure", "(II)V")}
+expected["Lorg/telegram/ui/AspectRatioFrameLayout;"] = {("onMeasure", "(II)V")}
 expected[receiver].add(("getBitmap", "()Landroid/graphics/Bitmap;"))
-expected[player].add(("onVideoSizeChanged", "(Lcom/google/android/exoplayer2/video/VideoSize;)V"))
+expected[player].add(("onVideoSizeChanged", "(Landroidx/media3/common/VideoSize;)V"))
 expected[tl + "TL_documentAttributeVideo;"] = set()
 expected[ui + "PhotoViewer$PhotoViewerActionBarContainer;"].update({
     ("titleLayout", "Landroid/widget/FrameLayout;"), ("subtitleTextView", ui + "Components/AnimatedTextView;"),
@@ -719,7 +660,7 @@ expected[player].update({
     ("getQualityForThumb", f"({array_list}){ui}Components/VideoPlayer$VideoUri;"),
 })
 expected[ui + "Components/VideoPlayer$VideoUri;"] = {("uri", "Landroid/net/Uri;"), ("fileVideoOffset", "J")}
-expected["Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"] = {
+expected["Lorg/telegram/ui/AspectRatioFrameLayout;"] = {
     ("<init>", "(Landroid/content/Context;)V"), ("setAspectRatio", "(FI)V"), ("setResizeMode", "(I)V"),
 }
 expected[msg + "DialogObject;"].add(("isEncryptedDialog", "(J)Z"))
@@ -767,21 +708,14 @@ expected[ui + "MainTabsActivity;"] = {
     ("tabsBarContainer", "Landroid/widget/LinearLayout;"),
     ("searchTabButton", "Landroid/widget/FrameLayout;"),
     ("onResume", "()V"), ("createView", "(Landroid/content/Context;)Landroid/view/View;"),
-    ("blur3_invalidateBlur", "()V"),
 }
 expected[ui + "ViewPagerActivity;"] = {("getCurrentVisibleFragment", f"(){ui}ActionBar/BaseFragment;")}
-expected[ui + "DialogsActivity;"].update({("refreshSearchSettingsUi", "()V"), ("blur3_InvalidateBlur", "()V")})
+expected[ui + "DialogsActivity;"].add(("refreshSearchSettingsUi", "()V"))
 expected["Ltw/nekomimi/nekogram/helpers/MainTabsHelper;"] = {
     (name, "()I") for name in ("getMainTabsHeight", "getMainTabsHeightWithMargins", "getMainTabsMargin")
 }
 blur_drawable = ui + "Components/blur3/drawable/BlurredBackgroundDrawable"
-expected[blur_drawable + "RenderNode;"] = {
-    ("renderNodeFill", "Landroid/graphics/RenderNode;"),
-    ("liquidGlassEffect", f"{ui}Components/blur3/LiquidGlassEffect;"),
-    ("setLiquidGlassEffectAllowed", "()V"),
-    ("invalidateDisplayList", "()V"), ("updateColors", "()V"),
-}
-expected[blur_drawable + ";"] = {("setRadius", f"(F){blur_drawable};"), ("backgroundColor", "I")}
+expected[blur_drawable + ";"] = {("setRadius", f"(F){blur_drawable};")}
 expected[ui + "LaunchActivity;"].add(("instance", ui + "LaunchActivity;"))
 expected[ui + "ActionBar/INavigationLayout;"].add(("getFragmentStack", "()Ljava/util/List;"))
 expected[viewer].update({("playerLooping", "Z"), ("manuallyPaused", "Z"), ("onActionClick", "(Z)V"),
@@ -841,11 +775,6 @@ expected[msg + "DialogObject;"].add(("getPeerDialogId", f"({tl}Peer;)J"))
 expected["Lxyz/nextalone/nagram/helper/BookmarksHelper;"].add(("getBookmarkedDialogsCounts", "(I)Ljava/util/Map;"))
 expected["Ltw/nekomimi/nekogram/ui/BookmarksActivity;"] = {("<init>", "(J)V"),
     ("updateVisibleMessageCells", "()V"), ("filteredMessages", array_list), ("listView", ui + "Components/RecyclerListView;")}
-blur_color = ui + "Components/blur3/drawable/color/"
-expected[blur_drawable + ";"].update({("colorProvider", blur_color + "BlurredBackgroundColorProvider;"),
-    ("setColorProvider", f"({blur_color}BlurredBackgroundColorProvider;){blur_drawable};")})
-expected[blur_color + "impl/BlurredBackgroundProviderImpl;"] = {
-    ("bottomPanelChatActivity", f"({ui}ActionBar/Theme$ResourcesProvider;){blur_color}BlurredBackgroundProvider;")}
 expected[msg + "R$drawable;"].add(("msg_message", "I"))
 
 chat_cell = ui + "Cells/ChatMessageCell;"
@@ -875,59 +804,42 @@ expected[shared_layout].update({("skipPhotos", "Z"), ("photoVideoChangeColumnsAn
                                 ("jumpToRunnable", "Ljava/lang/Runnable;")})
 expected[shared_data].update({("endReached", "[Z"), ("filterType", "I"), ("loadingAfterFastScroll", "Z")})
 
-OLD_ASPECT = "Lcom/google/android/exoplayer2/ui/AspectRatioFrameLayout;"
-NEW_ASPECT = ui + "AspectRatioFrameLayout;"
-OLD_EXO = "Lcom/google/android/exoplayer2/"
-MODERN_PIP = "Lorg/telegram/utils/pip/"
-
-
-def modern_checks():
-    checks = {owner: members.copy() for owner, members in expected.items()
-              if not owner.startswith(pip)}
-    checks[viewer] -= {("pipSource", pip_source), ("pipIsAvailable", "()Z"),
-                       ("pipHidePrimaryWindowView", "(Ljava/lang/Runnable;)V"),
-                       ("pipShowPrimaryWindowView", "(Ljava/lang/Runnable;)V")}
-    checks[ui + "LaunchActivity;"].remove(("getPipController", f"(){pip_controller}"))
-    checks[msg + "AndroidUtilities;"].remove(("checkPipPermissions", "(Landroid/content/Context;)Z"))
-    checks[ui + "DialogsActivity;"].remove(("blur3_InvalidateBlur", "()V"))
-    del checks[ui + "Components/blur3/drawable/BlurredBackgroundDrawableRenderNode;"]
-
-    moved = {
-        OLD_ASPECT: NEW_ASPECT,
-        OLD_EXO + "ExoPlayer;": "Landroidx/media3/exoplayer/ExoPlayer;",
-        OLD_EXO + "video/VideoSize;": "Landroidx/media3/common/VideoSize;",
-        OLD_EXO + "Player$PositionInfo;": "Landroidx/media3/common/Player$PositionInfo;",
-        OLD_EXO + "trackselection/TrackSelector;": "Landroidx/media3/exoplayer/trackselection/TrackSelector;",
-        OLD_EXO + "trackselection/MappingTrackSelector;": "Landroidx/media3/exoplayer/trackselection/MappingTrackSelector;",
-        OLD_EXO + "trackselection/TrackSelectionParameters;": "Landroidx/media3/common/TrackSelectionParameters;",
-        OLD_EXO + "trackselection/TrackSelectionParameters$Builder;": "Landroidx/media3/common/TrackSelectionParameters$Builder;",
-        msg + "DispatchQueue;": msg + "DispatchQueue2;",
-    }
-    for old, new in moved.items():
-        if old in checks:
-            checks[new] = checks.pop(old)
-    for owner, members in checks.items():
-        for name, signature in members.copy():
-            updated = signature
-            for old, new in moved.items():
-                updated = updated.replace(old, new)
-            if updated != signature:
-                members.remove((name, signature))
-                members.add((name, updated))
-    settings = checks["Lcom/exteragram/messenger/plugins/ui/PluginSettingsActivity;"]
-    settings.remove(("resetItem", menu))
-    settings.add(("resetItem", ui + "ActionBar/SimpleActionBarMenuItem;"))
-    session = MODERN_PIP + "PipSession;"
-    host = MODERN_PIP + "SystemHost;"
-    checks[viewer].update({("ensurePipSession", "()V"), ("pipSession", session)})
-    checks[MODERN_PIP + "PipCoordinator;"] = {("systemHost", host)}
-    checks[host] = {
-        ("activity", "Landroid/app/Activity;"), ("active", session),
-        ("buildParams", f"({session}){pic_params}"), ("startEnter", f"({session})V"),
-        ("exitToApp", "()V"), ("findCandidate", f"(){session}"),
-        ("releaseMediaSession", "()V"), ("updateMediaSession", f"({session})V"),
-    }
-    return checks
+pip = "Lorg/telegram/utils/pip/"
+pip_session = pip + "PipSession;"
+system_host = pip + "SystemHost;"
+expected[viewer].update({("ensurePipSession", "()V"), ("pipSession", pip_session),
+                         ("toggleActionBar", "(ZZ)V"), ("onStop", "()V"), ("ALLOW_USE_SURFACE", "Z"),
+                         ("usedSurfaceView", "Z"),
+                         ("createVideoTextureView", "(Lorg/telegram/messenger/MediaController$SavedFilterState;)V")})
+action_bar_toggle_params = ui + "PhotoViewer$ActionBarToggleParams;"
+expected[action_bar_toggle_params] = {
+    ("<init>", "()V"), ("enableStatusBarAnimation", "Z"),
+    ("enableStatusBarAnimation", f"(Z){action_bar_toggle_params}"),
+    ("enableTranslationAnimation", f"(Z){action_bar_toggle_params}"),
+}
+expected[ui + "LaunchActivity;"].update({
+    ("onPictureInPictureUiStateChanged", "(Landroid/app/PictureInPictureUiState;)V"),
+    ("checkLayout", "()V"), ("invalidateTabletMode", "()V"),
+})
+expected[pip + "PipCoordinator;"] = {("systemHost", system_host)}
+expected[pip + "PipEnvironment;"] = {("canUseSystemPip", "(Landroid/content/Context;)Z")}
+pip_content = pip + "PipContent;"
+expected[pip_session] = {("invalidate", "()V"), ("isAlive", "()Z"), ("content", pip_content)}
+expected[pip_content] = {
+    ("isPrimaryVisible", "()Z"), ("needsPipOutsideApp", "()Z"),
+    ("releasePrimary", f"({pip}PipTextureView;)V"), ("restorePrimary", "(Landroid/graphics/SurfaceTexture;)V"),
+}
+expected[pip + "PipTextureView;"] = {("hasSurfaceTexture", "()Z")}
+expected[ui + "ActionBar/ActionBarPopupWindow;"] = {("dismiss", "(Z)V")}
+expected[system_host] = {
+    ("activity", "Landroid/app/Activity;"), ("active", pip_session), ("candidate", pip_session),
+    ("activeTarget", pip + "PipTextureView;"), ("paramsKey", "Ljava/lang/String;"),
+    ("buildParams", f"({pip_session}){pic_params}"), ("startEnter", f"({pip_session})V"),
+    ("completeEnter", "()V"),
+    ("exitToApp", "()V"), ("findCandidate", f"(){pip_session}"), ("onUserLeaveHint", "()V"),
+    ("onPictureInPictureUiStateChanged", "(Ljava/lang/Object;)V"),
+    ("releaseMediaSession", "()V"), ("updateMediaSession", f"({pip_session})V"),
+}
 
 
 def verify(flavor, members_by_class):
@@ -959,4 +871,4 @@ def verify(flavor, members_by_class):
 
 
 flavor = next(path for path in base.glob("NagramXF-v13.2.2*plugin-arm64*") if path.is_dir())
-verify(flavor, modern_checks())
+verify(flavor, expected)

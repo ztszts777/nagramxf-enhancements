@@ -8,7 +8,7 @@ __name__ = "媒体播放定时停止"
 __description__ = "音乐工具栏提供独立定时入口，倍速控件避开进度条；视频也支持定时。"
 __author__ = "Codex"
 __version__ = "1.0.21"
-__app_version__ = ">=12.10.1"
+__app_version__ = ">=13.2.2"
 
 PRESETS = (15, 30, 45, 60, 90, 120)
 MENU_ID = 65347
@@ -145,9 +145,6 @@ class MediaSleepTimer(BasePlugin):
                             ("switchToPip", 1),
                             ("destroyPhotoViewer", 0)):
             self.bind(viewer, name, arity, before=lambda param: self.dismiss_timer_ui(param.thisObject))
-        if any(member.getName() == "pipHidePrimaryWindowView" for member in viewer.getDeclaredMethods()):
-            self.bind(viewer, "pipHidePrimaryWindowView", 1,
-                      before=lambda param: self.dismiss_timer_ui(param.thisObject))
         launch = jclass("org.telegram.ui.LaunchActivity").getClass()
         self.bind(launch, "onPause", 0, before=self.before_launch_transition)
         self.bind(launch, "onNewIntent", 2, before=self.before_launch_transition)

@@ -29,8 +29,8 @@ from java import cast, dynamic_proxy, jarray, jbyte, jclass, jfloat, jint
 __id__ = "nagramxf_media_suite"
 __name__ = "NagramXF Enhancements"
 __description__ = "Media playback, filters and chat UI · 播放器、消息过滤与聊天界面"
-__author__ = "ztszts777 / TGFastViewer by dunxuan"
-__version__ = "1.8.1"
+__author__ = "ztszts777"
+__version__ = "1.8.19"
 __app_version__ = ">=13.2.2"
 
 LANGUAGE_AUTO, LANGUAGE_CHINESE, LANGUAGE_ENGLISH = range(3)
@@ -92,11 +92,6 @@ def component(filename, drop=()):
                 .replace("(MediaCapsule, BasePlugin):", "(MediaCapsule, PluginFeature):"))
     if filename == "media_sleep_timer.plugin":
         combined = combined.replace("resolve_method(", "method(")
-        combined = combined.replace('any(member.getName() == "pipHidePrimaryWindowView" for member in viewer.getDeclaredMethods())',
-                                    'has_native_method(viewer, "pipHidePrimaryWindowView")')
-    elif filename == "system_video_pip.plugin":
-        combined = combined.replace('any(member.getName() == "ensurePipSession" for member in self.viewer_type.getDeclaredMethods())',
-                                    'has_native_method(self.viewer_type, "ensurePipSession")')
     elif filename == "tgfastviewer_nagramxf.plugin":
         combined = combined.replace("declared_method(", "method(")
     return combined
@@ -134,12 +129,10 @@ class TenThousandCounts(PluginFeature):
 class MainTabsGlass(PluginFeature):
     HEIGHT = 48
     NATIVE_HEIGHT = 56
-    GLASS_TINT_ALPHA = 158
 
     def on_plugin_load(self):
         self.hooks = []
         self.fragments = []
-        self.active = True
         self.tabs_type = jclass("org.telegram.ui.MainTabsActivity")
         self.dialogs_type = jclass("org.telegram.ui.DialogsActivity").getClass()
         self.launch = jclass("org.telegram.ui.LaunchActivity")
@@ -149,23 +142,9 @@ class MainTabsGlass(PluginFeature):
         self.refresh_dialogs = method(self.dialogs_type, "refreshSearchSettingsUi", 0)
         self.no_args = jarray(jclass("java.lang.Object"))([])
         owner = self.tabs_type.getClass()
-        self.refresh_tab_source = method(owner, "blur3_invalidateBlur", 0)
-        self.refresh_dialog_source = (method(self.dialogs_type, "blur3_InvalidateBlur", 0)
-                                      if has_native_method(self.dialogs_type, "blur3_InvalidateBlur") else None)
         self.views = tuple(field(owner, name) for name in ("tabsView", "tabsBarContainer", "searchTabButton"))
         self.margin = jclass("tw.nekomimi.nekogram.helpers.MainTabsHelper").getMainTabsMargin()
-        self.render_node = None
         self.blurred_drawable = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable")
-        self.enabled_effects = []
-        if self.refresh_dialog_source is not None and jclass("android.os.Build$VERSION").SDK_INT >= 33:
-            self.render_node = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawableRenderNode")
-            render_type = self.render_node.getClass()
-            self.effect = field(render_type, "liquidGlassEffect")
-            self.fill = field(render_type, "renderNodeFill")
-            self.glass_tint = field(self.blurred_drawable.getClass(), "backgroundColor")
-            self.glass_provider = field(self.blurred_drawable.getClass(), "colorProvider")
-            self.chat_glass = jclass("org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl")
-            self.hooks.append(self.hook_method(method(render_type, "updateColors", 0), after=self.after_glass_colors))
         helper = jclass("tw.nekomimi.nekogram.helpers.MainTabsHelper").getClass()
         for name, height in (("getMainTabsHeight", self.HEIGHT),
                              ("getMainTabsHeightWithMargins", self.HEIGHT + 2 * self.margin)):
@@ -206,81 +185,24 @@ class MainTabsGlass(PluginFeature):
         padding = self.dp(12 if enabled else 14)
         if icon is not None and icon.getPaddingTop() != padding:
             icon.setPadding(padding, padding, padding, padding)
-        background_changed = False
         for view in (tabs, search):
-            background = view.getBackground()
-            if background is not None:
-                provider = fragment.getResourceProvider() if self.render_node is not None else None
-                if self.style_background(background, height, enabled, provider):
-                    background_changed = True
-        if changed or background_changed:
+            self.style_background(view.getBackground(), height)
+        if changed:
             fragment = cast(self.tabs_type, fragment)
             dialogs = fragment.getCurrentVisibleFragment()
-            is_dialogs = dialogs is not None and self.dialogs_type.isInstance(dialogs)
-            if changed and is_dialogs:
+            if dialogs is not None and self.dialogs_type.isInstance(dialogs):
                 self.refresh_dialogs.invoke(dialogs, self.no_args)
             root = fragment.getFragmentView()
             if root is not None:
-                if changed:
-                    root.requestApplyInsets()
-                if self.render_node is not None:
-                    # Rebuild native capture from the compact bounds after the next layout.
-                    def refresh():
-                        if self.active != enabled or fragment.getFragmentView() != root or not root.isAttachedToWindow():
-                            return
-                        try:
-                            if is_dialogs and dialogs == fragment.getCurrentVisibleFragment():
-                                self.refresh_dialog_source.invoke(dialogs, self.no_args)
-                            self.refresh_tab_source.invoke(fragment, self.no_args)
-                            tabs.invalidate()
-                            search.invalidate()
-                        except Exception as error:
-                            self.log(f"Could not refresh main-tabs glass: {type(error).__name__}: {error}")
+                root.requestApplyInsets()
 
-                    run_on_ui_thread(refresh, 32)
-
-    def after_glass_colors(self, param):
-        node = param.thisObject
-        if any(state[0].get() == node for state in self.enabled_effects):
-            self.apply_glass_tint(node)
-
-    def apply_glass_tint(self, node):
-        color = self.glass_tint.getInt(node)
-        if ((color >> 24) & 255) > self.GLASS_TINT_ALPHA:
-            tinted = (self.GLASS_TINT_ALPHA << 24) | (color & 0xFFFFFF)
-            self.glass_tint.setInt(node, jint(tinted - (1 << 32)))
-
-    def style_background(self, drawable, height, enabled, provider=None):
-        if not self.blurred_drawable.getClass().isInstance(drawable):
-            return False
-        drawable = cast(self.blurred_drawable, drawable)
-        if self.render_node is not None and self.render_node.getClass().isInstance(drawable):
-            node = cast(self.render_node, drawable)
-            self.enabled_effects = [state for state in self.enabled_effects if state[0].get() is not None]
-            state = next((state for state in self.enabled_effects if state[0].get() == node), None)
-            if enabled == (state is not None):
-                return False
-            if enabled and state is None:
-                added = self.effect.get(node) is None
-                if added:
-                    node.setLiquidGlassEffectAllowed()
-                original = self.glass_provider.get(node)
-                self.enabled_effects.append((self.weak(node), added, original))
-                node.setColorProvider(self.chat_glass.bottomPanelChatActivity(provider))
-                self.apply_glass_tint(node)
-            elif not enabled and state is not None:
-                self.enabled_effects.remove(state)
-                if state[1]:
-                    self.effect.set(node, None)
-                    self.fill.get(node).setRenderEffect(None)
-                node.setColorProvider(state[2])
-            node.invalidateDisplayList()
-        drawable.setRadius(jfloat(self.dp(height / 2)))
-        drawable.invalidateSelf()
-        return self.render_node is not None
+    def style_background(self, drawable, height):
+        if drawable is not None and self.blurred_drawable.getClass().isInstance(drawable):
+            drawable = cast(self.blurred_drawable, drawable)
+            drawable.setRadius(jfloat(self.dp(height / 2)))
+            drawable.invalidateSelf()
 
     def on_plugin_unload(self):
-        self.active = False
         for hook in self.hooks:
             self.unhook_method(hook)
         for ref in self.fragments:
@@ -531,6 +453,8 @@ class PluginSettingRows(PluginFeature):
 
 
 class MediaLibraryPrefetch(PluginFeature):
+    RETRY_DELAY = 5
+
     def on_plugin_load(self):
         layout = jclass("org.telegram.ui.Components.SharedMediaLayout").getClass()
         page = jclass("org.telegram.ui.Components.SharedMediaLayout$MediaPage").getClass()
@@ -556,7 +480,7 @@ class MediaLibraryPrefetch(PluginFeature):
         self.fast_scroll_loading = field(data, "loadingAfterFastScroll")
         self.looper = jclass("android.os.Looper")
         self.ui_thread = self.looper.getMainLooper()
-        self.request_failed = False
+        self.retry_after = 0
         events = jclass("org.telegram.messenger.NotificationCenter")
         self.hooks = [
             self.hook_method(method(layout, "checkLoadMoreScroll", 3), after=self.after_scroll_check),
@@ -578,7 +502,7 @@ class MediaLibraryPrefetch(PluginFeature):
                 media.remove(index)
 
     def after_scroll_check(self, param):
-        if self.request_failed or self.looper.myLooper() != self.ui_thread:
+        if self.looper.myLooper() != self.ui_thread or (self.retry_after and monotonic() < self.retry_after):
             return
         layout, (page, listing, manager) = param.thisObject, param.args
         kind = self.selected.getInt(page)
@@ -624,12 +548,29 @@ class MediaLibraryPrefetch(PluginFeature):
                 1, parent.getClassGuid(), int(data.requestIndex), None, None, self.skip_photos.getBoolean(None))
         except Exception as error:
             self.loading.setBoolean(data, False)
-            self.request_failed = True
-            self.log(f"Media library prefetch fell back to native scrolling: {type(error).__name__}")
+            self.retry_after = monotonic() + self.RETRY_DELAY
+            self.log(f"Media library prefetch will retry after {type(error).__name__}")
+        else:
+            self.retry_after = 0
 
     def on_plugin_unload(self):
         for hook in self.hooks:
             self.unhook_method(hook)
+
+
+class NativeVideoPause(PluginFeature):
+    def on_plugin_load(self):
+        viewer = jclass("org.telegram.ui.PhotoViewer").getClass()
+        self.setting = jclass("tw.nekomimi.nekogram.NekoConfig").autoPauseVideo
+        self.hook = self.hook_method(method(viewer, "onStop", 0), before=self.keep_video_playing)
+
+    def keep_video_playing(self, param):
+        if not self.setting.Bool() and param.thisObject.getVideoPlayer() is not None:
+            # PhotoViewer.onStop only pauses the current player. onPause already honors the switch.
+            param.setResult(None)
+
+    def on_plugin_unload(self):
+        self.unhook_method(self.hook)
 
 
 FEATURES = (
@@ -642,6 +583,7 @@ FEATURES = (
     (MainTabsGlass, ("main_tabs_glass",)),
     (ChatFolderReturn, ("chat_folder_return",)),
     (TenThousandCounts, ()),
+    (NativeVideoPause, ()),
     (VideoSeekbarGestureInsets, ("video_toolbar", "photo_shadows", "album_thumbnails", "bookmarks",
                                "double_tap", "double_tap_seek", "hold_speed",
                                "pinch", "fullscreen_swipe", "orientation",
@@ -880,6 +822,7 @@ class NagramXFMediaSuite(BasePlugin):
                     component.on_sidebar_continue = self.continue_sidebar_page
                 if feature is SystemVideoPip:
                     component.on_background_handoff = self.keep_video_timer
+                    component.on_enter_video_pip = self.prepare_video_pip
                     component.autoplay_timer_due = self.video_timer_due
                     component.make_playback_mode_capsule = self.make_playback_mode_capsule
                 if feature is MediaSleepTimer:
@@ -989,6 +932,15 @@ class NagramXFMediaSuite(BasePlugin):
         timer = self.components.get(MediaSleepTimer)
         if timer is not None:
             timer[1].follow_background_audio(viewer)
+
+    def prepare_video_pip(self, viewer):
+        timer = self.components.get(MediaSleepTimer)
+        if timer is not None:
+            timer[1].dismiss_timer_ui(viewer)
+        video = self.components.get(VideoSeekbarGestureInsets)
+        if video is not None:
+            video[1].remember_pip_chat_return(viewer)
+            video[1].leave_adjustments(viewer, entering_pip=True)
 
     def video_timer_due(self, player):
         timer = self.components.get(MediaSleepTimer)

@@ -19,8 +19,8 @@ from java import cast, dynamic_proxy, jarray, jbyte, jclass, jfloat, jint
 __id__ = "nagramxf_media_suite"
 __name__ = "NagramXF Enhancements"
 __description__ = "Media playback, filters and chat UI · 播放器、消息过滤与聊天界面"
-__author__ = "ztszts777 / TGFastViewer by dunxuan"
-__version__ = "1.8.1"
+__author__ = "ztszts777"
+__version__ = "1.8.19"
 __app_version__ = ">=13.2.2"
 
 LANGUAGE_AUTO, LANGUAGE_CHINESE, LANGUAGE_ENGLISH = range(3)
@@ -119,8 +119,6 @@ ENGLISH_STRINGS = {
     "播完停止": "Stop after this",
     "播放模式": "Playback mode",
     "暂时无法在后台播放这个视频": "This video could not be played in the background",
-    "请在系统设置中允许 NagramXF 使用画中画": "Allow NagramXF to use picture-in-picture in system settings",
-    "系统小窗暂不可用，请在视频开始播放后重试": "Picture-in-picture is unavailable. Retry once the video starts",
     "停止后台播放": "Stop background playback",
     "缩略图记忆范围": "Remember sidebar state",
     "全局记忆": "Globally",
@@ -336,10 +334,6 @@ def declared_methods_by_name(owner):
     for index, member in enumerate(declared):
         indices.setdefault(member.getName(), []).append(index)
     return declared, indices
-
-
-def has_native_method(owner, name):
-    return name in declared_methods_by_name(owner)[1]
 
 
 def method(owner, name, arity):
@@ -1535,6 +1529,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         self.action_bar = field(viewer, "actionBar")
         self.action_bar_visible = field(viewer, "isActionBarVisible")
         self.action_bar_animator = field(viewer, "actionBarAnimator")
+        action_bar_params = jclass("org.telegram.ui.PhotoViewer$ActionBarToggleParams").getClass()
+        self.status_animation_enabled = field(action_bar_params, "enableStatusBarAnimation")
         self.auto_hide_controls = field(viewer, "hideActionBarRunnable")
         self.video_controls_animator = field(viewer, "videoPlayerControlAnimator")
         self.manual_pause = field(viewer, "manuallyPaused")
@@ -1584,9 +1580,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         self.seek_visual_text.setColor(jint(WHITE))
         self.seek_visual_text.setTextAlign(jclass("android.graphics.Paint$Align").CENTER)
         self.seek_visual_text.setTypeface(jclass("android.graphics.Typeface").DEFAULT_BOLD)
-        engine_type = str(field(player_type, "player").getType().getName())
-        package = "androidx.media3.common" if engine_type.startswith("androidx.media3.") else "com.google.android.exoplayer2"
-        self.playback_parameters = jclass(package + ".PlaybackParameters")
+        self.playback_parameters = jclass("androidx.media3.common.PlaybackParameters")
         self.rectf = jclass("android.graphics.RectF")
         self.seek_visual_rect = self.rectf()
         self.boolean = jclass("java.lang.Boolean")
@@ -1644,6 +1638,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         self.caption_exit = None
         self.pending_chat_jump = None
         self.opening_chat_viewport = None
+        self.pip_chat_viewer = None
         self.pending_chat_reflow = None
         self.paused_chat_viewports = {}
         self.pending_media_library = None
@@ -1718,8 +1713,6 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
             self.status_animation_listener = self.make_status_animation_listener()
             self.status_end_listener = self.make_status_end_listener()
 
-        pip_method = ("pipHidePrimaryWindowView" if has_native_method(viewer, "pipHidePrimaryWindowView")
-                      else "switchToPip")
         self.hooks = [
             self.hook_method(method(container, "onMeasure", 2), before=self.before_container_measure,
                              after=self.finish_container_measure),
@@ -1756,7 +1749,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
                              after=self.after_viewer_closed),
             self.hook_method(method(viewer, "onHideView", 0),
                              before=lambda param: self.leave_viewer(param.thisObject)),
-            self.hook_method(method(viewer, pip_method, 1),
+            self.hook_method(method(viewer, "switchToPip", 1),
                              before=lambda param: self.leave_adjustments(param.thisObject)),
             self.hook_method(method(viewer, "preparePlayer", 7),
                              after=self.after_prepare_video),
@@ -2869,16 +2862,22 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         chat = param.thisObject
         if route is None or route.chat != chat or route.chat_layout_state is None or not route.viewer.isVisible():
             return
-        _, position, _, already_pending = route.chat_layout_state
-        if already_pending or self.chat_resume_unread.getBoolean(chat):
+        if not self.keep_chat_resume_viewport(chat, route.chat_layout_state):
             route.chat_layout_state = None
             if route.opening_chat_viewport is not None:
                 route.opening_chat_viewport = (*route.opening_chat_viewport[:3], None)
-            return
+
+    def keep_chat_resume_viewport(self, chat, captured, *, after_pip=False):
+        _, position, _, already_pending = captured
+        if already_pending or self.chat_resume_unread.getBoolean(chat):
+            return False
         # Preserve deliberate jumps and the unread marker. A bottom-jump queued
-        # only while the old chat was behind this gallery would replace its viewport.
+        # while the chat is hidden would otherwise replace its viewport.
         if position > 0 and self.chat_resume_scroll.getBoolean(chat):
             self.chat_resume_scroll.setBoolean(chat, False)
+            if after_pip:
+                jclass("android.util.Log").i("NagramXFPiP", "Canceled the native chat's queued jump to latest")
+        return True
 
     def library_is_front(self, route):
         parent = route.fragment.getParentLayout()
@@ -4523,6 +4522,10 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
     def before_chat_resume(self, param):
         self.before_library_chat_resume(param)
         chat = param.thisObject
+        opening = self.opening_chat_viewport
+        if (opening is not None and getattr(self, "pip_chat_viewer", None) is opening[0]
+                and opening[1].get() == chat and opening[3] is not None):
+            self.keep_chat_resume_viewport(chat, opening[3], after_pip=True)
         guid = int(chat.getClassGuid())
         state = self.paused_chat_viewports.get(guid)
         if state is None:
@@ -4591,6 +4594,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         opening = self.opening_chat_viewport
         if opening is not None and opening[0].get() == param.thisObject:
             self.opening_chat_viewport = None
+        pip_viewer = getattr(self, "pip_chat_viewer", None)
+        if pip_viewer is not None and pip_viewer.get() == param.thisObject:
+            self.pip_chat_viewer = None
         reflow = self.pending_chat_reflow
         if reflow is not None and reflow.viewer_ref.get() == param.thisObject:
             reflow.viewer_closed = True
@@ -4618,7 +4624,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
                 and listing.isAttachedToWindow() and not listing.isLayoutRequested()
                 and not listing.isComputingLayout() and not listing.hasPendingAdapterUpdates()):
             geometry = listing, listing.getWidth(), listing.getHeight()
-        waiting_for_rotation = not reflow.layout_requested and remaining > 26
+        waiting_for_rotation = reflow.rotating and not reflow.layout_requested and remaining > 26
         if remaining and (geometry is None or geometry != previous or waiting_for_rotation):
             run_on_ui_thread(lambda: self.settle_chat_return(reflow, remaining - 1, geometry), 16)
             return
@@ -4632,12 +4638,13 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         chat = reflow.chat_ref.get()
         listing = chat.getChatListView() if chat is not None else None
         if listing is not None and listing.isAttachedToWindow():
-            if reflow.jump:
-                parent = chat.getParentLayout()
-                dialog, message_id = reflow.message_key
-                load_index = self.chat_message_load_index(chat, dialog)
-                if parent is not None and parent.getLastFragment() == chat and load_index is not None:
-                    chat.scrollToMessageId(message_id, 0, False, load_index, True, 0)
+            parent = chat.getParentLayout()
+            if parent is not None and parent.getLastFragment() == chat:
+                if reflow.jump and len(reflow.message_key) == 2:
+                    dialog, message_id = reflow.message_key
+                    load_index = self.chat_message_load_index(chat, dialog)
+                    if message_id and load_index is not None:
+                        chat.scrollToMessageId(message_id, 0, False, load_index, True, 0)
             # A draw while PhotoViewer owned the image could have cached an empty media layer.
             for index in range(listing.getChildCount()):
                 listing.getChildAt(index).invalidate()
@@ -4647,6 +4654,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         if self.library_resume is not None and self.library_resume.viewer == viewer:
             return
         self.opening_chat_viewport = None
+        self.pip_chat_viewer = None
         self.pending_chat_reflow = None
         activity, chat = viewer.getParentActivity(), self.viewer_origin_chat(viewer)
         if message is None or not (message.isVideo() or message.isPhoto()) or activity is None or chat is None:
@@ -4658,10 +4666,15 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
         listing = chat.getChatListView()
         viewport = None
         if (parent is not None and parent.getLastFragment() == chat
-                and listing is not None and listing.isAttachedToWindow() and 0 < listing.getWidth() < listing.getHeight()
-                and activity.getResources().getConfiguration().orientation == 1):
+                and listing is not None and listing.isAttachedToWindow()
+                and listing.getWidth() > 0 and listing.getHeight() > 0):
             viewport = self.capture_chat_layout_state(chat)
         self.opening_chat_viewport = (self.weak_reference(viewer), self.weak_reference(chat), key, viewport)
+
+    def remember_pip_chat_return(self, viewer):
+        opening = self.opening_chat_viewport
+        if opening is not None and opening[0].get() == viewer:
+            self.pip_chat_viewer = opening[0]
 
     def viewer_origin_chat(self, viewer):
         chat = self.parent_chat.get(viewer)
@@ -5833,8 +5846,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
             except Exception:
                 pass
 
-    def leave_adjustments(self, viewer):
-        self.finish_status_slide(viewer, True)
+    def leave_adjustments(self, viewer, *, entering_pip=False):
+        self.finish_status_slide(viewer, None if entering_pip else True, update_flags=not entering_pip)
         self.speed_press = None
         self.restore_held_speed(viewer)
         self.restore_volume(viewer)
@@ -6097,6 +6110,9 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
             return
         viewer = param.thisObject
         shown = bool(param.args[0])
+        if not self.status_animation_enabled.getBoolean(param.args[2]):
+            self.finish_status_slide(viewer, update_flags=False)
+            return
         if not bool(param.args[1]):
             self.finish_status_slide(viewer, shown, update_flags=False)
             return
@@ -6123,6 +6139,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
             param.setResult(None)
 
     def after_status_toggle(self, param):
+        if not self.status_animation_enabled.getBoolean(param.args[2]):
+            return
         viewer = param.thisObject
         slide = self.status_slide
         if slide is None or slide.viewer != viewer:
@@ -8272,6 +8290,8 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
                 shade.setAlpha(alpha)
         if entry is not None:
             if entry.scroll is not None:
+                if entry.scroll.getAlpha() != alpha:
+                    entry.scroll.setAlpha(alpha)
                 upper_slide = (alpha - 1.0) * self.dp(24)
                 if abs(entry.scroll.getTranslationY() - upper_slide) >= 0.25:
                     entry.scroll.setTranslationY(float(upper_slide))
@@ -8749,6 +8769,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, PluginFeature):
             self.remove_thumbnail_rail()
             self.pending_chat_jump = None
             self.opening_chat_viewport = None
+            self.pip_chat_viewer = None
             self.pending_chat_reflow = None
             self.paused_chat_viewports.clear()
             self.pending_media_library = None
@@ -8981,9 +9002,6 @@ class MediaSleepTimer(PluginFeature):
                             ("switchToPip", 1),
                             ("destroyPhotoViewer", 0)):
             self.bind(viewer, name, arity, before=lambda param: self.dismiss_timer_ui(param.thisObject))
-        if has_native_method(viewer, "pipHidePrimaryWindowView"):
-            self.bind(viewer, "pipHidePrimaryWindowView", 1,
-                      before=lambda param: self.dismiss_timer_ui(param.thisObject))
         launch = jclass("org.telegram.ui.LaunchActivity").getClass()
         self.bind(launch, "onPause", 0, before=self.before_launch_transition)
         self.bind(launch, "onNewIntent", 2, before=self.before_launch_transition)
@@ -10028,7 +10046,6 @@ class MediaSleepTimer(PluginFeature):
         run_on_ui_thread(restore)
 
 
-LEGACY_NOTIFICATION_ID = 65027
 PENDING_REQUEST = 65120
 FLAG_SECURE = 0x2000
 PIP_ITEM = 6
@@ -10050,14 +10067,6 @@ CHAT_VIDEO_LIFECYCLE = ("updateTextureViewPosition", "updateMessagesVisiblePart"
 
 
 
-
-
-def video_dimensions(size, fallback_width, fallback_height):
-    if size is not None and size.width > 0 and size.height > 0:
-        if size.unappliedRotationDegrees in (90, 270):
-            return size.height, size.width
-        return size.width, size.height
-    return fallback_width, fallback_height
 
 
 def is_playing(player):
@@ -10173,13 +10182,15 @@ class SystemVideoPip(PluginFeature):
     def on_plugin_load(self):
         self.sdk = int(jclass("android.os.Build$VERSION").SDK_INT)
         self.hooks = []
-        self.owned_sources = []
         self.card = None
         self.visual_owner = None
         self.music_service_instance = None
         self.service_start_requested = False
-        self.suppressed_pip = None
-        self.transfers = []
+        self.pip_ui = None
+        self.surface_preference_owner = None
+        self.pip_resume_player = None
+        self.resume_seek_player = None
+        self.pip_crop_ready = False
         self.active = False
         self.background = None
         self.background_chats = {}
@@ -10187,7 +10198,6 @@ class SystemVideoPip(PluginFeature):
         self.background_before_pause = None
         self.background_return = None
         self.background_session_activity = None
-        self.detached_background_viewer = None
         self.background_items = []
         self.autoplay_items = []
         self.playback_mode_items = []
@@ -10210,17 +10220,14 @@ class SystemVideoPip(PluginFeature):
         self.user_object = jclass("org.telegram.messenger.UserObject")
         self.locale = jclass("org.telegram.messenger.LocaleController")
         self.saved_messages_title = jclass("org.telegram.messenger.R$string").SavedMessages
-        self.array_list = jclass("java.util.ArrayList")
-        self.pip_action_stack = []
-        self.aspect = field(self.viewer_type, "aspectRatioFrameLayout")
-        self.placeholder = field(self.viewer_type, "pipPlaceholderView")
         self.layout_params = field(self.viewer_type, "windowLayoutParams")
         self.menu = field(self.viewer_type, "menuItem")
         self.video_settings = field(self.viewer_type, "videoItem")
+        self.menu_popup = field(self.menu.getType(), "popupWindow")
+        self.pip_log = jclass("android.util.Log")
         self.viewer_player = field(self.viewer_type, "videoPlayer")
         self.viewer_media = field(self.viewer_type, "imagesArr")
         self.media_loaded_event = jclass("org.telegram.messenger.NotificationCenter").mediaDidLoad
-        self.viewer_window_hidden = field(self.viewer_type, "windowViewSkipRender")
         self.viewer_frame_rendered = field(self.viewer_type, "firstFrameRendered")
         self.viewer_texture_uploaded = field(self.viewer_type, "textureUploaded")
         self.inline = field(self.viewer_type, "isInline")
@@ -10251,7 +10258,6 @@ class SystemVideoPip(PluginFeature):
                               or resources.getIdentifier("msg_playnext", "drawable", package_name)
                               or self.play_icon)
         self.stop_icon = media_icon("stop_live_stream", self.headphone_icon)
-        self.icon = jclass("android.graphics.drawable.Icon")
         self.intent = jclass("android.content.Intent")
         self.pending_intent = jclass("android.app.PendingIntent")
         self.notification_builder = jclass("android.app.Notification$Builder")
@@ -10264,28 +10270,51 @@ class SystemVideoPip(PluginFeature):
         self.pixel_listener = jclass("android.view.PixelCopy$OnPixelCopyFinishedListener")
         self.ui_handler = jclass("android.os.Handler")(jclass("android.os.Looper").getMainLooper())
         self.manager = application.getSystemService("notification")
-        self.manager.cancel(LEGACY_NOTIFICATION_ID)
         self.notifications = jclass("org.telegram.messenger.NotificationsController")
         self.toast = jclass("android.widget.Toast")
-        if has_native_method(self.viewer_type, "ensurePipSession"):
-            self.modern_pip = field(self.viewer_type, "pipSession")
-            self.ensure_modern_pip = method(self.viewer_type, "ensurePipSession", 0)
-            self.pip_coordinator = jclass("org.telegram.utils.pip.PipCoordinator")
-            self.pip_environment = jclass("org.telegram.utils.pip.PipEnvironment")
-            self.modern_host = field(self.pip_coordinator.getClass(), "systemHost")
-            host = self.modern_host.getType()
-            self.host_activity = field(host, "activity")
-            self.host_active = field(host, "active")
-            self.host_params = method(host, "buildParams", 1)
-            self.host_enter = method(host, "startEnter", 1)
-            self.host_exit = method(host, "exitToApp", 0)
-            self.host_release_session = method(host, "releaseMediaSession", 0)
-            self.bind(host, "findCandidate", 0, after=self.filter_modern_pip_candidate)
-            self.bind(host, "updateMediaSession", 1, before=self.before_modern_pip_media_session)
-            self.bind(self.launch, "onUserLeaveHint", 0, before=self.before_modern_activity_leave)
-        else:
-            self.modern_pip = None
-            self.bind_legacy_pip()
+        self.pip_session = field(self.viewer_type, "pipSession")
+        self.ensure_pip_session = method(self.viewer_type, "ensurePipSession", 0)
+        self.pip_content = field(self.pip_session.getType(), "content")
+        self.primary_viewer = field(self.viewer_type, "Instance")
+        self.viewer_controls_visible = field(self.viewer_type, "isActionBarVisible")
+        self.toggle_viewer_controls = method(self.viewer_type, "toggleActionBar", 2)
+        self.toggle_viewer_controls_for_pip = method(self.viewer_type, "toggleActionBar", 3)
+        self.pip_chrome_params = jclass("org.telegram.ui.PhotoViewer$ActionBarToggleParams")()
+        self.pip_chrome_params.enableStatusBarAnimation(False).enableTranslationAnimation(False)
+        self.video_controls_visible = field(self.viewer_type, "videoPlayerControlVisible")
+        self.toggle_video_controls = method(self.viewer_type, "setVideoPlayerControlVisible", 2)
+        self.allow_video_surface = field(self.viewer_type, "ALLOW_USE_SURFACE")
+        self.uses_video_surface = field(self.viewer_type, "usedSurfaceView")
+        self.pip_coordinator = jclass("org.telegram.utils.pip.PipCoordinator")
+        self.pip_environment = jclass("org.telegram.utils.pip.PipEnvironment")
+        self.system_host = field(self.pip_coordinator.getClass(), "systemHost")
+        host = self.system_host.getType()
+        self.host_activity = field(host, "activity")
+        self.host_active = field(host, "active")
+        self.host_candidate = field(host, "candidate")
+        self.host_target = field(host, "activeTarget")
+        self.host_params = method(host, "buildParams", 1)
+        self.host_enter = method(host, "startEnter", 1)
+        self.host_exit = method(host, "exitToApp", 0)
+        self.host_release_session = method(host, "releaseMediaSession", 0)
+        self.bind(host, "findCandidate", 0, after=self.filter_pip_candidate)
+        self.hooks.append(self.hook_method(self.host_enter, before=self.before_system_pip_enter))
+        self.hooks.append(self.hook_method(self.host_exit, before=self.before_system_pip_exit,
+                                           after=self.after_system_pip_exit))
+        self.bind(host, "updateMediaSession", 1, before=self.before_pip_media_session)
+        self.bind(self.launch, "onUserLeaveHint", 0, before=self.before_activity_leave)
+        self.bind(self.launch, "checkLayout", 0, before=self.before_pip_tablet_layout)
+        self.bind(self.launch, "invalidateTabletMode", 0, before=self.before_pip_tablet_layout)
+        if self.sdk >= 35:
+            self.pip_params_builder = jclass("android.app.PictureInPictureParams$Builder")
+            self.pip_rect = jclass("android.graphics.Rect")
+            self.pip_window_origin = jarray(jint)([0, 0])
+            self.host_params_key = field(host, "paramsKey")
+            self.hooks.append(self.hook_method(self.host_params, after=self.correct_pip_expand_crop))
+            self.bind(host, "completeEnter", 0, after=self.after_system_pip_complete)
+            self.bind(host, "onPictureInPictureUiStateChanged", 1, before=self.before_pip_ui_transition)
+            self.bind(self.viewer_type, "createVideoTextureView", 1, before=self.before_video_surface_creation,
+                      after=self.after_video_surface_creation)
         self.action_builder = jclass("android.support.v4.media.session.PlaybackStateCompat$CustomAction$Builder")
         self.bind_background_audio()
         self.prepare_video = method(self.viewer_type, "preparePlayer", 7)
@@ -10295,56 +10324,17 @@ class SystemVideoPip(PluginFeature):
         self.bind(self.viewer_type, "didReceivedNotification", 3, after=self.after_video_media_loaded)
         video_type = jclass("org.telegram.ui.Components.VideoPlayer").getClass()
         self.bind(video_type, "onRenderedFirstFrame", 0, after=self.after_cover_frame)
+        self.bind(video_type, "seekTo", 2, before=self.before_resume_seek)
         self.bind(self.viewer_type, "switchToPip", 1, before=self.before_switch_to_pip)
         self.bind(self.viewer_type, "onUserLeaveHint", 0, before=self.before_leave)
         self.bind(self.viewer_type, "onPause", 0, before=self.before_viewer_pause)
-        self.bind(self.viewer_type, "onResume", 0, after=lambda param: self.clear_pause_state(param.thisObject))
+        self.bind(self.viewer_type, "onResume", 0, before=self.before_viewer_resume, after=self.after_viewer_resume)
         self.bind(self.viewer_type, "onPhotoClosed", 1, before=self.before_viewer_closed)
         self.bind(self.viewer_type, "closePhoto", 2, before=self.remember_background_playback)
         self.bind(self.viewer_type, "releasePlayer", 1, before=self.before_viewer_release)
         self.bind(self.viewer_type, "setImageIndex", 4, after=self.after_background_index)
         self.active = True
         run_on_ui_thread(self.refresh_features)
-
-    def bind_legacy_pip(self):
-        controller = jclass("org.telegram.messenger.pip.PipActivityController").getClass()
-        source_type = jclass("org.telegram.messenger.pip.PipSource").getClass()
-        handler = jclass("org.telegram.messenger.pip.PipActivityHandler").getClass()
-        self.source_builder = jclass("org.telegram.messenger.pip.PipSource$Builder")
-        self.pip_action = jclass("org.telegram.messenger.pip.utils.PipActions")
-        self.pip_utils = jclass("org.telegram.messenger.pip.utils.PipUtils")
-        self.pip_params = jclass("android.app.PictureInPictureParams$Builder")
-        self.remote_actions = field(source_type, "remoteActions")
-        self.action_interface = jclass("org.telegram.messenger.pip.activity.IPipActivityActionListener")
-        self.source = field(self.viewer_type, "pipSource")
-        self.maximum = field(controller, "maxPrioritySource")
-        self.session = field(controller, "mediaSession")
-        self.connector = field(controller, "mediaSessionConnector")
-        connector_path = "com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector"
-        connector_type = jclass(connector_path)
-        self.metadata_provider = jclass(connector_path + "$MediaMetadataProvider")
-        self.custom_action = jclass(connector_path + "$CustomActionProvider")
-        self.custom_actions = jarray(self.custom_action)
-        self.connector_provider = field(connector_type.getClass(), "mediaMetadataProvider")
-        self.connector_actions = field(connector_type.getClass(), "customActionProviders")
-        self.handler_internal = field(handler, "isInPictureInPictureModeInternal")
-        self.handler_activity = field(handler, "activity")
-        self.start_enter = method(handler, "dispatchStartEnterPip", 0)
-        self.bind(self.viewer_type, "pipIsAvailable", 0, after=self.retain_paused_card)
-        self.hooks.append(self.hook_method(self.start_enter, before=self.before_start_enter))
-        for name in ("pipHidePrimaryWindowView", "pipShowPrimaryWindowView"):
-            self.bind(self.viewer_type, name, 1, before=self.before_transfer,
-                      after=self.after_transfer)
-        self.bind(controller, "onMaxPrioritySourceChanged", 2, after=self.after_priority)
-        self.bind(source_type, "buildPictureInPictureParams", 0,
-                  before=self.before_pip_params, after=self.after_pip_params)
-        self.bind(handler, "manualEnterPictureInPictureModeInternal", 0, before=self.before_native_enter)
-        self.bind(handler, "onStop", 0, before=self.before_activity_stop)
-        if self.sdk >= 31 and self.has_pip:
-            pip_state = jclass("org.telegram.messenger.pip.source.PipSourceHandlerState2").getClass()
-            self.stash_source = field(pip_state, "source")
-            for name in ("onPipStashStart", "onPipStashEnd"):
-                self.bind(pip_state, name, 0, before=self.before_stash_playback)
 
     def bind(self, owner, name, arity, **callbacks):
         self.hooks.append(self.hook_method(method(owner, name, arity), **callbacks))
@@ -10415,21 +10405,18 @@ class SystemVideoPip(PluginFeature):
                 else:
                     self.update_background_item(viewer)
                 if refresh_card:
-                    if self.modern_pip is None:
-                        source = self.source.get(viewer)
-                        if source is not None:
-                            source.invalidateAvailability()
                     self.refresh_auto_pip(viewer)
 
-    def ordinary_video(self, viewer, *, allow_finishing=False):
+    def ordinary_video(self, viewer, *, require_player=True):
         if self.embedded.getBoolean(viewer) or self.inline.getBoolean(viewer) or self.edit_mode.getInt(viewer):
             return False
         activity = viewer.getParentActivity()
-        if activity is None or not self.launch.isInstance(activity) or (activity.isFinishing() and not allow_finishing):
+        if activity is None or not self.launch.isInstance(activity) or activity.isFinishing():
             return False
-        player = viewer.getVideoPlayer()
         params = self.layout_params.get(viewer)
-        if player is None or player.player is None or params is None or params.flags & FLAG_SECURE:
+        if params is None or params.flags & FLAG_SECURE:
+            return False
+        if require_player and ((player := viewer.getVideoPlayer()) is None or player.player is None):
             return False
         message = viewer.getCurrentMessageObject()
         if message is not None:
@@ -10447,13 +10434,6 @@ class SystemVideoPip(PluginFeature):
             return False
         menu = self.menu.get(viewer)
         return menu is not None and menu.isSubItemVisible(PIP_ITEM)
-
-    def retain_paused_card(self, param):
-        viewer, card = param.thisObject, self.card
-        if (self.active and self.option("media_controls") and not param.getResult()
-                and card is not None and card.source.delegate == viewer and viewer.isVisible()
-                and self.eligible(viewer) and card.source.getPlayer() == viewer.getVideoPlayer().player):
-            param.setResult(True)
 
     def bind_background_audio(self):
         self.media = jclass("org.telegram.messenger.MediaController").getInstance()
@@ -11008,14 +10988,9 @@ class SystemVideoPip(PluginFeature):
             self.clear_background_choice(viewer, refresh_pip=refresh_pip)
 
     def refresh_auto_pip(self, viewer):
-        if self.modern_pip is not None:
-            session = self.modern_pip.get(viewer)
-            if session is not None:
-                session.invalidate()
-            return
-        source = self.source.get(viewer)
-        if source is not None and self.maximum.get(source.controller) == source:
-            self.pip_utils.applyPictureInPictureParams(source.controller.activity, source)
+        session = self.pip_session.get(viewer)
+        if session is not None:
+            session.invalidate()
 
     def clear_pause_state(self, viewer):
         paused = self.background_before_pause
@@ -11046,20 +11021,6 @@ class SystemVideoPip(PluginFeature):
             if player is not None and player.player is not None:
                 self.background_before_pause = (self.weak(viewer), player, is_playing(player.player))
 
-    def before_activity_stop(self, param):
-        choice = self.background_choice
-        viewer = choice[0].get() if choice is not None else None
-        if not self.active or viewer is None or not self.background_armed(viewer):
-            return
-        handler = param.thisObject
-        if viewer.getParentActivity() != self.handler_activity.get(handler):
-            return
-        pip_closed = self.handler_internal.getBoolean(handler)
-        paused = self.background_before_pause
-        resume = (paused[2] if not pip_closed and paused is not None
-                  and paused[0].get() == viewer and paused[1] == viewer.getVideoPlayer() else None)
-        self.start_background(viewer, pip_closed=pip_closed, resume=resume)
-
     def before_viewer_release(self, param):
         viewer = param.thisObject
         if self.active and param.args[0] and self.background_armed(viewer):
@@ -11067,17 +11028,18 @@ class SystemVideoPip(PluginFeature):
 
     def before_viewer_closed(self, param):
         viewer = param.thisObject
+        if self.pip_ui is not None and self.pip_ui[0].get() == viewer:
+            self.pip_ui = None
         if self.active and self.background_armed(viewer):
             self.start_background(viewer, close_viewer=False)
         self.clear_background_choice(viewer, refresh_pip=False)
-        if (self.modern_pip is not None and self.card is not None
-                and self.card.source.delegate == viewer):
+        if self.card is not None and self.card.source.delegate == viewer:
             self.drop_card()
 
-    def start_background(self, viewer, *, pip_closed=False, resume=None, close_viewer=True):
+    def start_background(self, viewer, *, close_viewer=True):
         if (viewer is None or not self.active or not self.option("background_audio")
                 or not viewer.isVisible()
-                or not self.ordinary_video(viewer, allow_finishing=pip_closed)):
+                or not self.ordinary_video(viewer)):
             return
         message = viewer.getCurrentMessageObject()
         if message is None or not message.isVideo() or message.getDocument() is None:
@@ -11086,11 +11048,8 @@ class SystemVideoPip(PluginFeature):
         player = viewer.getVideoPlayer()
         engine = player.player
         paused = self.background_before_pause
-        if resume is None:
-            if not pip_closed and paused is not None and paused[0].get() == viewer and paused[1] == player:
-                resume = paused[2]
-            else:
-                resume = is_playing(engine)
+        resume = (paused[2] if paused is not None and paused[0].get() == viewer and paused[1] == player
+                  else is_playing(engine))
         if not resume:
             player.pause()
         volume = player.getVolume()
@@ -11121,8 +11080,6 @@ class SystemVideoPip(PluginFeature):
                     self.background = None
             self.toast.makeText(activity, tr("暂时无法在后台播放这个视频"), 0).show()
             return
-        if pip_closed:
-            self.detached_background_viewer = self.weak(viewer)
         for detach in (player.setTextureView, player.setSurfaceView, player.setSurface):
             try:
                 detach(None)
@@ -11167,6 +11124,8 @@ class SystemVideoPip(PluginFeature):
             self.log(f"Could not start background video controls: {type(error).__name__}: {error}")
 
     def after_background_resume(self, param):
+        if self.pip_ui is not None:
+            self.restore_system_pip_ui(param.thisObject)
         audio = self.current_background() if self.active else None
         if audio is not None:
             self.ensure_background_notification(audio)
@@ -11203,8 +11162,6 @@ class SystemVideoPip(PluginFeature):
                 card.service_publication = None
                 card.shared_verified = None
                 card.shared_confirmation = None
-                card.native_publication = None
-                self.publish_native_visual(card)
 
     def update_visual_card(self, card, playing):
         if not self.option("media_controls"):
@@ -11215,11 +11172,9 @@ class SystemVideoPip(PluginFeature):
             self.visual_owner = card
             card.service_publication = None
             card.shared_verified = card.shared_confirmation = None
-            card.native_publication = None
         service = self.active_music_service()
         if service is not None and self.publish_shared_visual(card, service):
             return
-        self.publish_native_visual(card)
         try:
             if service is None and not self.service_start_requested:
                 self.service_start_requested = True
@@ -11229,13 +11184,6 @@ class SystemVideoPip(PluginFeature):
         except Exception as error:
             self.service_start_requested = False
             self.log(f"Shared video card failed: {type(error).__name__}: {error}")
-
-    def publish_native_visual(self, card):
-        try:
-            self.restore_pip_session()
-            card.publish_native()
-        except Exception as error:
-            self.log(f"Native video card failed: {type(error).__name__}: {error}")
 
     def publish_shared_visual(self, card, service):
         try:
@@ -11269,15 +11217,11 @@ class SystemVideoPip(PluginFeature):
         if visible:
             card.shared_confirmation = None
             try:
-                card.clear_native_publication()
                 card.shared_verified = service
-                if isinstance(card.source, ViewerPlaybackSource):
-                    host = self.modern_host.get(self.pip_coordinator.getInstance())
-                    session = self.modern_pip.get(card.source.delegate)
-                    if session is not None and self.host_active.get(host) == session:
-                        self.host_release_session.invoke(host, self.no_args)
-                else:
-                    self.suppress_pip_session(card.source.controller)
+                host = self.system_host.get(self.pip_coordinator.getInstance())
+                session = self.pip_session.get(card.source.delegate)
+                if session is not None and self.host_active.get(host) == session:
+                    self.host_release_session.invoke(host, self.no_args)
             except Exception as error:
                 self.log(f"Could not retire the native video session: {type(error).__name__}: {error}")
         elif retries:
@@ -11285,8 +11229,6 @@ class SystemVideoPip(PluginFeature):
         else:
             card.shared_confirmation = None
             card.service_publication = None
-            card.native_publication = None
-            self.publish_native_visual(card)
 
     def restore_music_card(self):
         service = self.active_music_service()
@@ -11317,9 +11259,6 @@ class SystemVideoPip(PluginFeature):
                 or not (message.isMusic() or message.isVoice() or message.isRoundVideo())):
             return
         self.visual_owner = None
-        card.clear_native_publication()
-        if not isinstance(card.source, ViewerPlaybackSource):
-            self.suppress_pip_session(card.source.controller)
         player = card.source.getPlayer()
         if player is not None and is_playing(player):
             player.pause()
@@ -11499,9 +11438,8 @@ class SystemVideoPip(PluginFeature):
         if card is not None:
             service = param.thisObject
             self.music_service_instance = self.weak(service)
-            if not self.publish_shared_visual(card, service):
-                self.publish_native_visual(card)
-            param.setResult(None)
+            if self.publish_shared_visual(card, service):
+                param.setResult(None)
             return
         audio = self.current_background()
         if audio is not None and param.args[0] == audio.playback_message and self.publish_background_audio(param.thisObject, audio):
@@ -11547,13 +11485,11 @@ class SystemVideoPip(PluginFeature):
             return
         card = self.current_visual()
         if card is not None:
-            if (isinstance(card.source, ViewerPlaybackSource) and intent is not None
-                    and card.dispatch_session_action(intent.getAction())):
+            if intent is not None and card.dispatch_session_action(intent.getAction()):
                 param.setResult(self.java_integer(2))
                 return
-            if not self.publish_shared_visual(card, service):
-                self.publish_native_visual(card)
-            param.setResult(self.java_integer(2))
+            if self.publish_shared_visual(card, service):
+                param.setResult(self.java_integer(2))
 
     def before_music_action(self, param):
         card = self.current_visual()
@@ -11591,33 +11527,6 @@ class SystemVideoPip(PluginFeature):
             card.seek_to(int(param.args[0]))
             param.setResult(None)
 
-    def ensure_source(self, viewer):
-        activity = viewer.getParentActivity()
-        if not self.android.checkPipPermissions(activity):
-            return None
-        source = self.source.get(viewer)
-        if source is None:
-            aspect = self.aspect.get(viewer)
-            placeholder = self.placeholder.get(viewer)
-            if aspect is None or placeholder is None:
-                return None
-            player = viewer.getVideoPlayer()
-            width, height = video_dimensions(player.player.getVideoSize(),
-                                             aspect.getWidth(), aspect.getHeight())
-            source = (self.source_builder(activity, viewer)
-                      .setTagPrefix("photo-viewer-system-plugin")
-                      .setContentView(aspect)
-                      .setPlaceholderView(placeholder)
-                      .setContentRatio(width, height)
-                      .setPlayer(player.player)
-                      .setNeedMediaSession(True)
-                      .build())
-            self.source.set(viewer, source)
-            self.owned_sources = [(v, s) for v, s in self.owned_sources
-                                  if v.get() is not None and s.get() is not None]
-            self.owned_sources.append((self.weak(viewer), self.weak(source)))
-        return source
-
     def after_player_ready(self, param):
         self.sync_viewer(param.thisObject)
 
@@ -11638,45 +11547,238 @@ class SystemVideoPip(PluginFeature):
         self.update_autoplay_item(viewer)
         if self.background is not None and viewer.getVideoPlayer() == self.background.player:
             return
-        if self.modern_pip is not None:
-            source = self.card.source if self.card is not None else None
-            owns_card = source is not None and source.delegate == viewer
-            if not (self.option("media_controls") and self.ordinary_video(viewer)):
-                if owns_card:
-                    self.drop_card()
-                return
-            if owns_card or is_playing(viewer.getVideoPlayer().player):
-                self.sync_card(source if owns_card else ViewerPlaybackSource(viewer))
-            return
-        if (not (self.option("system_pip") or self.option("media_controls"))
-                or not self.eligible(viewer)):
-            if self.card is not None and self.card.source.delegate == viewer:
+        source = self.card.source if self.card is not None else None
+        owns_card = source is not None and source.delegate == viewer
+        if not (self.option("media_controls") and self.ordinary_video(viewer)):
+            if owns_card:
                 self.drop_card()
             return
-        source = self.ensure_source(viewer)
-        if source is not None and self.maximum.get(source.controller) == source:
-            self.sync_card(source)
+        if owns_card or is_playing(viewer.getVideoPlayer().player):
+            self.sync_card(source if owns_card else ViewerPlaybackSource(viewer))
 
-    def filter_modern_pip_candidate(self, param):
-        viewer = self.background_choice[0].get() if self.background_choice is not None else None
+    def filter_pip_candidate(self, param):
+        if not self.active or (viewer := self.primary_viewer.get(None)) is None:
+            return
         candidate = param.getResult()
-        if (self.active and viewer is not None and candidate is not None
-                and self.background_armed(viewer) and self.modern_pip.get(viewer) == candidate):
+        session = self.pip_session.get(viewer)
+        if session is None:
+            return
+        enabled = self.option("system_pip") and not self.background_armed(viewer)
+        if candidate is not None:
+            if candidate == session and not enabled:
+                param.setResult(None)
+            return
+        activity = self.host_activity.get(param.thisObject)
+        if (enabled and activity is not None and viewer.getParentActivity() == activity
+                and self.pip_environment.canUseSystemPip(activity) and session.isAlive()
+                and self.ordinary_video(viewer)):
+            content = self.pip_content.get(session)
+            if content.isPrimaryVisible() and content.needsPipOutsideApp():
+                param.setResult(session)
+
+    def before_video_surface_creation(self, param):
+        viewer = param.thisObject
+        if (self.active and self.has_pip and self.option("system_pip")
+                and self.surface_preference_owner is None and self.allow_video_surface.getBoolean(viewer)
+                and not self.background_armed(viewer) and self.ordinary_video(viewer, require_player=False)
+                and self.pip_environment.canUseSystemPip(viewer.getParentActivity())):
+            # Native TextureView transfers the existing SurfaceTexture on both entry and exit.
+            self.allow_video_surface.setBoolean(viewer, False)
+            self.surface_preference_owner = viewer
+
+    def after_video_surface_creation(self, param):
+        viewer = param.thisObject
+        if self.surface_preference_owner == viewer:
+            self.surface_preference_owner = None
+            self.allow_video_surface.setBoolean(viewer, True)
+
+    def video_menu_popups(self, viewer):
+        for item in (self.menu.get(viewer), self.video_settings.get(viewer)):
+            if item is not None and (popup := self.menu_popup.get(item)) is not None:
+                yield popup
+
+    def before_system_pip_enter(self, param):
+        if not self.active or not self.option("system_pip") or (viewer := self.primary_viewer.get(None)) is None:
+            return
+        session = param.args[0]
+        if session is None or self.pip_session.get(viewer) != session:
+            return
+        self.prepare_system_pip_ui(viewer, session, "native entry")
+
+    def before_pip_ui_transition(self, param):
+        if not self.active or not self.option("system_pip") or not param.args[0].isTransitioningToPip():
+            return
+        host = param.thisObject
+        viewer = self.primary_viewer.get(None)
+        activity = self.host_activity.get(host)
+        if viewer is None or activity is None or viewer.getParentActivity() != activity:
+            return
+        session = self.pip_session.get(viewer)
+        if session is None or self.host_candidate.get(host) != session or self.host_active.get(host) is not None:
+            return
+        self.prepare_system_pip_ui(viewer, session, "Android PiP transition")
+        # Keep the original playback window drawing while Launcher shrinks it.
+        # Native onPause/onPictureInPictureModeChanged transfers either video surface.
+        if not activity.isInPictureInPictureMode():
             param.setResult(None)
 
-    def before_modern_activity_leave(self, param):
+    def correct_pip_expand_crop(self, param):
+        host, session = param.thisObject, param.args[0]
+        saved = self.pip_ui
+        if (not self.active or not self.option("system_pip") or saved is None
+                or saved[1] != session or self.host_active.get(host) != session):
+            return
+        activity = self.host_activity.get(host)
+        params = param.getResult()
+        if activity is None or not activity.isInPictureInPictureMode() or params is None:
+            return
+        hint = params.getSourceRectHint()
+        if hint is None or hint.isEmpty():
+            return
+        manager = activity.getWindowManager()
+        pinned = manager.getCurrentWindowMetrics().getBounds()
+        display = manager.getMaximumWindowMetrics().getBounds()
+        if pinned.isEmpty() or not display.contains(hint):
+            return
+        left, top = pinned.left, pinned.top
+        if (not left and not top) or (pinned.width() >= display.width() and pinned.height() >= display.height()):
+            decor = activity.getWindow().getDecorView()
+            if decor.getWidth() >= display.width() and decor.getHeight() >= display.height():
+                return
+            origin = self.pip_window_origin
+            decor.getLocationOnScreen(origin)
+            left, top = origin[0], origin[1]
+        if not left and not top:
+            return
+        # WindowManager adds the current pinned window origin to each submitted source rectangle.
+        # The preserved native hint already describes the target full-screen video.
+        relative = self.pip_rect(hint)
+        relative.offset(-left, -top)
+        updated = self.pip_params_builder(params).setSourceRectHint(relative).build()
+        key = self.host_params_key.get(host)
+        self.host_params_key.set(host, f"{key}|{relative.toShortString()}")
+        param.setResult(updated)
+        if not self.pip_crop_ready:
+            self.pip_crop_ready = True
+            self.pip_log.i("NagramXFPiP", "Configured expand crop: " + str(hint.toShortString()))
+
+    def after_system_pip_complete(self, param):
+        host, saved = param.thisObject, self.pip_ui
+        if saved is not None and not self.pip_crop_ready:
+            run_on_ui_thread(lambda: self.refresh_pip_expand_crop(host, saved, 5), 16)
+
+    def refresh_pip_expand_crop(self, host, saved, remaining):
+        if (not self.active or self.pip_ui is not saved or self.pip_crop_ready
+                or self.host_active.get(host) != saved[1]):
+            return
+        # Android can dispatch the PiP callback before publishing the new activity window bounds.
+        saved[1].invalidate()
+        if remaining and not self.pip_crop_ready:
+            run_on_ui_thread(lambda: self.refresh_pip_expand_crop(host, saved, remaining - 1), 32)
+
+    def before_pip_tablet_layout(self, param):
+        saved = self.pip_ui
+        if not self.active or saved is None:
+            return
+        activity = param.thisObject
+        viewer = saved[0].get()
+        if viewer is not None and viewer.getParentActivity() == activity and activity.isInPictureInPictureMode():
+            # The host window's PiP dimensions must not move chats between native tablet panes.
+            param.setResult(None)
+            self.pip_log.i("NagramXFPiP", "Kept the native tablet panes during PiP resize")
+
+    def prepare_system_pip_ui(self, viewer, session, reason):
+        saved = self.pip_ui
+        if saved is not None and saved[0].get() == viewer and saved[1] == session:
+            return
+        self.pip_crop_ready = False
+        self.pip_ui = (self.weak(viewer), session, self.viewer_controls_visible.getBoolean(viewer),
+                       self.video_controls_visible.getBoolean(viewer))
+        try:
+            for popup in self.video_menu_popups(viewer):
+                if popup.isShowing():
+                    popup.dismiss(False)
+            self.set_viewer_controls(viewer, False, False, entering_pip=True)
+            if prepare := getattr(self, "on_enter_video_pip", None):
+                prepare(viewer)
+            self.pip_log.i("NagramXFPiP", "Viewer controls hidden: " + reason)
+        except Exception as error:
+            self.log(f"Could not hide video controls before PiP: {type(error).__name__}: {error}")
+
+    def set_viewer_controls(self, viewer, chrome, playback, *, entering_pip=False):
+        no_animation = self.java_boolean(False)
+        self.toggle_video_controls.invoke(viewer, self.object_args([self.java_boolean(playback), no_animation]))
+        args = [self.java_boolean(chrome), no_animation]
+        if entering_pip:
+            self.toggle_viewer_controls_for_pip.invoke(viewer, self.object_args(args + [self.pip_chrome_params]))
+        else:
+            self.toggle_viewer_controls.invoke(viewer, self.object_args(args))
+
+    def before_system_pip_exit(self, param):
+        self.pip_resume_player = None
+        saved = self.pip_ui
+        viewer = saved[0].get() if saved is not None else None
+        host = param.thisObject
+        if (not self.active or viewer is None or viewer != self.primary_viewer.get(None)
+                or self.host_active.get(host) != saved[1] or self.uses_video_surface.getBoolean(viewer)):
+            return
+        target = self.host_target.get(host)
+        player = viewer.getVideoPlayer()
+        if target is not None and target.hasSurfaceTexture() and player is not None:
+            self.pip_resume_player = (saved[0], self.weak(player))
+
+    def before_viewer_resume(self, param):
+        viewer = param.thisObject
+        saved, self.pip_resume_player = self.pip_resume_player, None
+        if saved is not None and saved[0].get() == viewer:
+            player = saved[1].get()
+            if player is not None and player == viewer.getVideoPlayer():
+                self.resume_seek_player = player
+
+    def before_resume_seek(self, param):
+        if self.resume_seek_player is not None and param.thisObject == self.resume_seek_player:
+            # Native onResume seeks by 1 ms to refresh a stopped surface. The PiP surface is still live.
+            self.resume_seek_player = None
+            param.setResult(None)
+            self.pip_log.i("NagramXFPiP", "Kept playback position on PiP return")
+
+    def after_viewer_resume(self, param):
+        self.resume_seek_player = None
+        self.clear_pause_state(param.thisObject)
+
+    def after_system_pip_exit(self, param):
+        if self.pip_ui is not None:
+            self.restore_system_pip_ui(self.host_activity.get(param.thisObject), native_exit=True)
+
+    def restore_system_pip_ui(self, activity, *, native_exit=False, unloading=False):
+        saved = self.pip_ui
+        viewer = saved[0].get() if saved is not None else None
+        if viewer is None or self.primary_viewer.get(None) != viewer or self.pip_session.get(viewer) != saved[1]:
+            self.pip_ui = None
+            return
+        if activity is None or activity != viewer.getParentActivity():
+            return
+        if not (native_exit or unloading) and activity.isInPictureInPictureMode():
+            return
+        self.pip_ui = None
+        if viewer.isVisible():
+            try:
+                self.set_viewer_controls(viewer, saved[2], saved[3])
+            except Exception as error:
+                self.log(f"Could not restore video controls after PiP: {type(error).__name__}: {error}")
+
+    def before_activity_leave(self, param):
         viewer = self.background_choice[0].get() if self.background_choice is not None else None
         if (self.active and viewer is not None and self.background_armed(viewer)
                 and viewer.getParentActivity() == param.thisObject
                 and not param.thisObject.isInPictureInPictureMode()):
             self.start_background(viewer)
 
-    def before_modern_pip_media_session(self, param):
+    def before_pip_media_session(self, param):
         card = self.current_visual()
         session = param.args[0]
         if (session is not None and card is not None and card.shared_verified is not None
-                and isinstance(card.source, ViewerPlaybackSource)
-                and self.modern_pip.get(card.source.delegate) == session):
+                and self.pip_session.get(card.source.delegate) == session):
             self.host_release_session.invoke(param.thisObject, self.no_args)
             param.setResult(None)
 
@@ -11684,28 +11786,21 @@ class SystemVideoPip(PluginFeature):
         viewer = param.thisObject
         if not self.active or not self.option("system_pip") or not self.eligible(viewer):
             return
-        if self.modern_pip is not None:
-            if self.enter_modern_pip(viewer):
-                param.setResult(None)
-            return
-        param.setResult(None)
-        activity = viewer.getParentActivity()
-        if not self.android.checkPipPermissions(activity):
-            self.toast.makeText(activity, tr("请在系统设置中允许 NagramXF 使用画中画"), 0).show()
-            return
-        if not self.enter(viewer):
-            self.toast.makeText(activity, tr("系统小窗暂不可用，请在视频开始播放后重试"), 0).show()
+        if self.enter_system_pip(viewer):
+            param.setResult(None)
 
-    def enter_modern_pip(self, viewer):
+    def enter_system_pip(self, viewer):
         activity = viewer.getParentActivity()
         if activity.isInPictureInPictureMode():
             return True
-        host = self.modern_host.get(self.pip_coordinator.getInstance())
-        if (self.host_activity.get(host) != activity or self.host_active.get(host) is not None
-                or not self.pip_environment.canUseSystemPip(activity)):
+        host = self.system_host.get(self.pip_coordinator.getInstance())
+        if self.host_activity.get(host) != activity or not self.pip_environment.canUseSystemPip(activity):
             return False
-        self.ensure_modern_pip.invoke(viewer, self.no_args)
-        session = self.modern_pip.get(viewer)
+        active = self.host_active.get(host)
+        if active is not None:
+            return self.pip_session.get(viewer) == active
+        self.ensure_pip_session.invoke(viewer, self.no_args)
+        session = self.pip_session.get(viewer)
         if session is None or not session.isAlive():
             return False
         # The release shrinks the unused enterNow wrapper. Reuse its native state transitions.
@@ -11720,41 +11815,6 @@ class SystemVideoPip(PluginFeature):
         self.host_exit.invoke(host, self.no_args)
         return False
 
-    def enter(self, viewer):
-        activity = viewer.getParentActivity()
-        if activity.isInPictureInPictureMode():
-            return True
-        source = self.ensure_source(viewer)
-        if source is None:
-            return False
-        source.invalidatePosition()
-        source.invalidateAvailability()
-        if not source.isAvailable() or self.maximum.get(source.controller) != source:
-            return False
-        handler = source.controller.getHandler()
-        if self.handler_internal.getBoolean(handler):
-            return True
-        try:
-            if not activity.enterPictureInPictureMode(source.buildPictureInPictureParams()):
-                return False
-        except Exception as error:
-            self.log(f"System PiP request failed ({type(error).__name__})")
-            return False
-        if not self.handler_internal.getBoolean(handler):
-            self.start_enter.invoke(handler, self.no_args)
-        return True
-
-    def before_start_enter(self, param):
-        handler = param.thisObject
-        if not self.active or not self.handler_internal.getBoolean(handler):
-            return
-        activity = self.handler_activity.get(handler)
-        if self.launch.isInstance(activity):
-            source = self.maximum.get(activity.getPipController())
-            if (source is not None and self.viewer_type.isInstance(source.delegate)
-                    and self.eligible(source.delegate)):
-                param.setResult(None)
-
     def before_leave(self, param):
         viewer = param.thisObject
         if self.active and self.background_armed(viewer):
@@ -11762,53 +11822,12 @@ class SystemVideoPip(PluginFeature):
             activity = viewer.getParentActivity()
             if activity is not None and not activity.isInPictureInPictureMode():
                 self.start_background(viewer)
-            return
-        if self.modern_pip is None and self.active and self.option("system_pip") and self.eligible(viewer):
-            # Normal system entry on Home is driven by the host's PipActivityHandler.
-            param.setResult(None)
-            if self.sdk < 31 and is_playing(viewer.getVideoPlayer().player):
-                self.enter(viewer)
-
-    def before_transfer(self, param):
-        viewer = param.thisObject
-        player = viewer.getVideoPlayer()
-        detached = self.detached_background_viewer
-        if (player is None and detached is not None and detached.get() == viewer):
-            # The PiP transition may finish after the audio handoff has closed PhotoViewer.
-            self.transfers.append(None)
-            self.viewer_window_hidden.setBoolean(viewer, False)
-            callback = param.args[0]
-            if callback is not None:
-                run_on_ui_thread(callback.run, 1)
-            param.setResult(None)
-            return
-        source = self.source.get(viewer)
-        keep_paused = (self.active and source is not None and player is not None
-                       and player.player is not None and not player.player.getPlayWhenReady())
-        self.transfers.append(player if keep_paused else None)
-
-    def before_stash_playback(self, param):
-        if not self.active or not self.option("system_pip"):
-            return
-        source = self.stash_source.get(param.thisObject)
-        if source is not None and self.viewer_type.isInstance(source.delegate):
-            # Docking is a window change. The host would pause on docking and play on undocking.
-            if self.source.get(source.delegate) == source:
-                param.setResult(None)
-
-    def after_transfer(self, param):
-        player = self.transfers.pop()
-        if player is not None and param.thisObject.getVideoPlayer() == player:
-            player.pause()
-
-    def after_priority(self, param):
-        previous, current = param.args[0], param.args[1]
-        if (self.active and (self.option("system_pip") or self.option("media_controls"))
-                and current is not None and self.viewer_type.isInstance(current.delegate)
-                and self.eligible(current.delegate)):
-            self.sync_card(current)
-        elif self.card is not None and self.card.source == previous and previous != current:
-            self.drop_card()
+        elif self.active and self.option("system_pip"):
+            session = self.pip_session.get(viewer)
+            if session is not None:
+                host = self.system_host.get(self.pip_coordinator.getInstance())
+                if session in (self.host_candidate.get(host), self.host_active.get(host)):
+                    param.setResult(None)
 
     def sync_card(self, source):
         player = source.getPlayer()
@@ -11824,65 +11843,12 @@ class SystemVideoPip(PluginFeature):
         if restore and self.visual_owner is None:
             self.restore_music_card()
 
-    def suppress_pip_session(self, controller):
-        session = self.session.get(controller)
-        if self.suppressed_pip == (controller, session):
-            return
-        self.restore_pip_session()
-        if session is not None:
-            # PipActivityController activates newly created sessions for its current source.
-            session.setActive(False)
-            self.suppressed_pip = (controller, session)
-
-    def restore_pip_session(self):
-        suppressed, self.suppressed_pip = self.suppressed_pip, None
-        if suppressed is not None:
-            controller, session = suppressed
-            if self.session.get(controller) == session:
-                session.setActive(True)
-
     def drop_card(self, *, keep_service=False):
-        card, self.card = self.card, None
+        self.card = None
         had_visual = self.visual_owner is not None
         self.visual_owner = None
-        if card is not None:
-            card.close()
-        self.restore_pip_session()
         if had_visual and not keep_service:
             self.restore_music_card()
-
-    def before_pip_params(self, param):
-        source = param.thisObject
-        card = self.card
-        change = (self.active and self.option("system_pip") and card is not None
-                  and card.source == source and card.remote is not None)
-        original = self.remote_actions.get(source) if change else None
-        self.pip_action_stack.append((change, original))
-        if change:
-            self.remote_actions.set(source, card.remote)
-
-    def after_pip_params(self, param):
-        changed, original = self.pip_action_stack.pop()
-        if changed:
-            self.remote_actions.set(param.thisObject, original)
-        source = param.thisObject
-        if self.active and self.sdk >= 31 and self.viewer_type.isInstance(source.delegate):
-            player = source.getPlayer()
-            if not self.option("system_pip"):
-                param.setResult(self.pip_params().setAutoEnterEnabled(False).build())
-            elif self.background_armed(source.delegate) or (player is not None and not is_playing(player)):
-                actions = self.card.remote if changed else self.remote_actions.get(source)
-                param.setResult(source.params.build().setActions(actions).setAutoEnterEnabled(False).build())
-
-    def before_native_enter(self, param):
-        if not self.active:
-            return
-        activity = self.handler_activity.get(param.thisObject)
-        if self.launch.isInstance(activity):
-            source = self.maximum.get(activity.getPipController())
-            if (source is not None and self.viewer_type.isInstance(source.delegate)
-                    and (not self.option("system_pip") or self.background_armed(source.delegate))):
-                param.setResult(None)
 
     def on_plugin_unload(self):
         self.active = False
@@ -11890,6 +11856,9 @@ class SystemVideoPip(PluginFeature):
             self.unhook_method(hook)
 
         def restore():
+            if self.pip_ui is not None:
+                viewer = self.pip_ui[0].get()
+                self.restore_system_pip_ui(viewer.getParentActivity() if viewer is not None else None, unloading=True)
             choice, self.background_choice = self.background_choice, None
             self.background_before_pause = None
             viewer = choice[0].get() if choice is not None else None
@@ -11913,13 +11882,6 @@ class SystemVideoPip(PluginFeature):
             for entry in self.playback_mode_items:
                 self.restore_playback_mode_item(entry)
             self.playback_mode_items.clear()
-            for viewer_ref, source_ref in self.owned_sources:
-                viewer, source = viewer_ref.get(), source_ref.get()
-                if viewer is not None and source is not None and self.source.get(viewer) == source:
-                    if not source.state2.isAttachedToPip():
-                        self.source.set(viewer, None)
-                        source.destroy()
-            self.owned_sources.clear()
 
         run_on_ui_thread(restore)
 
@@ -12038,39 +12000,22 @@ class PlaybackCard:
         self.service_publication = None
         self.shared_confirmation = None
         self.shared_verified = None
-        self.native_publication = None
-        self.native_bindings = None
-        self.native_metadata = None
         self.cover = None
         self.cover_key = None
         self.pending_cover = None
-        self.remote = None
-        self.remote_playing = None
-        self.listener = None
-        modern = isinstance(source, ViewerPlaybackSource)
-        activity = source.delegate.getParentActivity() if modern else source.controller.activity
+        activity = source.delegate.getParentActivity()
         intent = plugin.intent(activity, plugin.launch)
         intent.setAction("android.intent.action.MAIN")
         intent.addFlags(0x30000000)  # NEW_TASK | SINGLE_TOP
         self.open_player = plugin.pending_intent.getActivity(activity, PENDING_REQUEST, intent,
                                                             0x0C000000)
-        if modern:
-            self.pending = {
-                code: plugin.pending_intent.getService(
-                    activity, PENDING_REQUEST + code,
-                    plugin.intent(activity, plugin.music_service).setAction(self.tag + str(code)),
-                    0x0C000000)
-                for code in (BACK, PLAY_PAUSE, FORWARD)
-            }
-            return
-        card = self
-
-        class Listener(dynamic_proxy(plugin.action_interface)):
-            def onPipAction(self, action_id):
-                card.on_action(action_id)
-
-        self.listener = Listener()
-        source.controller.addActionListener(self.tag, self.listener)
+        self.pending = {
+            code: plugin.pending_intent.getService(
+                activity, PENDING_REQUEST + code,
+                plugin.intent(activity, plugin.music_service).setAction(self.tag + str(code)),
+                0x0C000000)
+            for code in (BACK, PLAY_PAUSE, FORWARD)
+        }
 
     def on_action(self, action_id):
         if not self.plugin.active or self.plugin.card is not self:
@@ -12123,8 +12068,7 @@ class PlaybackCard:
         plugin = self.plugin
         player = self.source.getPlayer()
         return (plugin.active and plugin.card is self and player is not None
-                and (plugin.ordinary_video(self.source.delegate) if isinstance(self.source, ViewerPlaybackSource)
-                     else plugin.eligible(self.source.delegate)) and self.media_details(player)[0] == key)
+                and plugin.ordinary_video(self.source.delegate) and self.media_details(player)[0] == key)
 
     def read_thumbnail(self, viewer):
         try:
@@ -12199,86 +12143,14 @@ class PlaybackCard:
         system_button = plugin.use_system_play_button()
         notification = media_notification(plugin, context, session, title, artist,
                                           self.cover, self.open_player, playing, compact=(0, 1) if system_button else (0, 1, 2))
-        for index, (code, label, resource) in enumerate(plugin.transport_buttons(playing)):
+        for code, label, resource in plugin.transport_buttons(playing):
             if not system_button or code != PLAY_PAUSE:
-                action = self.remote.get(index)
-                if not isinstance(self.source, ViewerPlaybackSource):
-                    action = action.getActionIntent()
-                notification.addAction(resource, label, action)
+                notification.addAction(resource, label, self.pending[code])
         return notification.build()
-
-    def publish_native(self):
-        plugin = self.plugin
-        if isinstance(self.source, ViewerPlaybackSource):
-            return
-        controller = self.source.controller
-        session = plugin.session.get(controller)
-        player = self.source.getPlayer()
-        if session is None or player is None or self.remote is None:
-            return
-        signature = (session, self.last_publication)
-        if signature == self.native_publication:
-            return
-        _, title, artist = self.media_details(player)
-        self.native_metadata = video_metadata(plugin, title, artist, player.getDuration(), self.cover)
-        connector = plugin.connector.get(controller)
-        if connector is not None:
-            if self.native_bindings is None or self.native_bindings[0] != connector:
-                self.clear_native_publication()
-                self.install_native_controls(connector)
-            connector.invalidateMediaSessionMetadata()
-        session.setMetadata(self.native_metadata)
-        # Both routes update the native music notification slot.
-        plugin.manager.notify(MUSIC_NOTIFICATION_ID,
-                              self.build_notification(controller.activity, session, player, title, artist))
-        self.native_publication = signature
-
-    def install_native_controls(self, connector):
-        card, plugin = self, self.plugin
-
-        class Provider(dynamic_proxy(plugin.metadata_provider)):
-            def getMetadata(self, player):
-                return card.native_metadata
-
-            def sameAs(self, first, second):
-                return first == second
-
-        class SeekAction(dynamic_proxy(plugin.custom_action)):
-            def __init__(self, code, label, icon):
-                super().__init__()
-                self.code = code
-                self.button = plugin.action_builder(card.tag + str(code), label, icon).build()
-
-            def onCustomAction(self, player, action, extras):
-                card.on_action(self.code)
-
-            def getCustomAction(self, player):
-                return self.button if player.getDuration() > 0 else None
-
-        previous_provider = plugin.connector_provider.get(connector)
-        previous_actions = plugin.connector_actions.get(connector)
-        provider = Provider()
-        actions = plugin.custom_actions(list(previous_actions) + [SeekAction(*action) for action in plugin.seek_actions])
-        self.native_bindings = (connector, previous_provider, previous_actions, provider, actions)
-        connector.setMediaMetadataProvider(provider)
-        connector.setCustomActionProviders(actions)
-
-    def clear_native_publication(self):
-        bindings, self.native_bindings = self.native_bindings, None
-        self.native_publication = None
-        if bindings is None:
-            return
-        connector, previous_provider, previous_actions, provider, actions = bindings
-        plugin = self.plugin
-        if plugin.connector.get(self.source.controller) == connector:
-            if plugin.connector_provider.get(connector) == provider:
-                connector.setMediaMetadataProvider(previous_provider)
-            if plugin.connector_actions.get(connector) == actions:
-                connector.setCustomActionProviders(previous_actions)
 
     def publish_service(self, service):
         player = self.source.getPlayer()
-        if player is None or self.remote is None:
+        if player is None:
             return False
         signature = (service, self.last_publication)
         if signature == self.service_publication:
@@ -12303,27 +12175,8 @@ class PlaybackCard:
                 run_on_ui_thread(lambda: self.capture_cover(key, 0), COVER_RETRIES[0])
         duration = player.getDuration()
         signature = (key, title, artist, playing, duration, self.cover is not None)
-        if self.remote is None or self.remote_playing != playing:
-            actions = plugin.array_list()
-            modern = isinstance(self.source, ViewerPlaybackSource)
-            for code, label, resource in plugin.transport_buttons(playing):
-                if modern:
-                    actions.add(self.pending[code])
-                else:
-                    activity = self.source.controller.activity
-                    icon = plugin.icon.createWithResource(activity, resource)
-                    actions.add(plugin.pip_action.create(activity, self.tag, code, label, label, icon))
-            self.remote = actions
-            self.remote_playing = playing
-            if not modern and plugin.option("system_pip"):
-                plugin.pip_utils.applyPictureInPictureParams(activity, self.source)
         self.last_publication = signature
         plugin.update_visual_card(self, playing)
-
-    def close(self):
-        self.clear_native_publication()
-        if self.listener is not None:
-            self.source.controller.removeActionListener(self.tag, self.listener)
 
 
 # Based on TGFastViewer by dunxuan.
@@ -12451,15 +12304,15 @@ class FastViewerPlugin(PluginFeature):
         self.enabled = True
         self.hooks = []
         try:
-            for method, before, after in (
+            for target, before, after in (
                 (self.load_media, self.before_load, None),
                 (draw, self.before_draw, None),
                 (notification, self.before_notification, self.after_notification),
                 (self.set_index, None, self.after_index),
             ):
-                handle = self.hook_method(method, before=before, after=after)
+                handle = self.hook_method(target, before=before, after=after)
                 if handle is None:
-                    raise RuntimeError(f"Hook rejected for {method.getName()}")
+                    raise RuntimeError(f"Hook rejected for {target.getName()}")
                 self.hooks.append(handle)
         except Exception:
             self.enabled = False
@@ -15018,12 +14871,10 @@ class TenThousandCounts(PluginFeature):
 class MainTabsGlass(PluginFeature):
     HEIGHT = 48
     NATIVE_HEIGHT = 56
-    GLASS_TINT_ALPHA = 158
 
     def on_plugin_load(self):
         self.hooks = []
         self.fragments = []
-        self.active = True
         self.tabs_type = jclass("org.telegram.ui.MainTabsActivity")
         self.dialogs_type = jclass("org.telegram.ui.DialogsActivity").getClass()
         self.launch = jclass("org.telegram.ui.LaunchActivity")
@@ -15033,23 +14884,9 @@ class MainTabsGlass(PluginFeature):
         self.refresh_dialogs = method(self.dialogs_type, "refreshSearchSettingsUi", 0)
         self.no_args = jarray(jclass("java.lang.Object"))([])
         owner = self.tabs_type.getClass()
-        self.refresh_tab_source = method(owner, "blur3_invalidateBlur", 0)
-        self.refresh_dialog_source = (method(self.dialogs_type, "blur3_InvalidateBlur", 0)
-                                      if has_native_method(self.dialogs_type, "blur3_InvalidateBlur") else None)
         self.views = tuple(field(owner, name) for name in ("tabsView", "tabsBarContainer", "searchTabButton"))
         self.margin = jclass("tw.nekomimi.nekogram.helpers.MainTabsHelper").getMainTabsMargin()
-        self.render_node = None
         self.blurred_drawable = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable")
-        self.enabled_effects = []
-        if self.refresh_dialog_source is not None and jclass("android.os.Build$VERSION").SDK_INT >= 33:
-            self.render_node = jclass("org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawableRenderNode")
-            render_type = self.render_node.getClass()
-            self.effect = field(render_type, "liquidGlassEffect")
-            self.fill = field(render_type, "renderNodeFill")
-            self.glass_tint = field(self.blurred_drawable.getClass(), "backgroundColor")
-            self.glass_provider = field(self.blurred_drawable.getClass(), "colorProvider")
-            self.chat_glass = jclass("org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl")
-            self.hooks.append(self.hook_method(method(render_type, "updateColors", 0), after=self.after_glass_colors))
         helper = jclass("tw.nekomimi.nekogram.helpers.MainTabsHelper").getClass()
         for name, height in (("getMainTabsHeight", self.HEIGHT),
                              ("getMainTabsHeightWithMargins", self.HEIGHT + 2 * self.margin)):
@@ -15090,81 +14927,24 @@ class MainTabsGlass(PluginFeature):
         padding = self.dp(12 if enabled else 14)
         if icon is not None and icon.getPaddingTop() != padding:
             icon.setPadding(padding, padding, padding, padding)
-        background_changed = False
         for view in (tabs, search):
-            background = view.getBackground()
-            if background is not None:
-                provider = fragment.getResourceProvider() if self.render_node is not None else None
-                if self.style_background(background, height, enabled, provider):
-                    background_changed = True
-        if changed or background_changed:
+            self.style_background(view.getBackground(), height)
+        if changed:
             fragment = cast(self.tabs_type, fragment)
             dialogs = fragment.getCurrentVisibleFragment()
-            is_dialogs = dialogs is not None and self.dialogs_type.isInstance(dialogs)
-            if changed and is_dialogs:
+            if dialogs is not None and self.dialogs_type.isInstance(dialogs):
                 self.refresh_dialogs.invoke(dialogs, self.no_args)
             root = fragment.getFragmentView()
             if root is not None:
-                if changed:
-                    root.requestApplyInsets()
-                if self.render_node is not None:
-                    # Rebuild native capture from the compact bounds after the next layout.
-                    def refresh():
-                        if self.active != enabled or fragment.getFragmentView() != root or not root.isAttachedToWindow():
-                            return
-                        try:
-                            if is_dialogs and dialogs == fragment.getCurrentVisibleFragment():
-                                self.refresh_dialog_source.invoke(dialogs, self.no_args)
-                            self.refresh_tab_source.invoke(fragment, self.no_args)
-                            tabs.invalidate()
-                            search.invalidate()
-                        except Exception as error:
-                            self.log(f"Could not refresh main-tabs glass: {type(error).__name__}: {error}")
+                root.requestApplyInsets()
 
-                    run_on_ui_thread(refresh, 32)
-
-    def after_glass_colors(self, param):
-        node = param.thisObject
-        if any(state[0].get() == node for state in self.enabled_effects):
-            self.apply_glass_tint(node)
-
-    def apply_glass_tint(self, node):
-        color = self.glass_tint.getInt(node)
-        if ((color >> 24) & 255) > self.GLASS_TINT_ALPHA:
-            tinted = (self.GLASS_TINT_ALPHA << 24) | (color & 0xFFFFFF)
-            self.glass_tint.setInt(node, jint(tinted - (1 << 32)))
-
-    def style_background(self, drawable, height, enabled, provider=None):
-        if not self.blurred_drawable.getClass().isInstance(drawable):
-            return False
-        drawable = cast(self.blurred_drawable, drawable)
-        if self.render_node is not None and self.render_node.getClass().isInstance(drawable):
-            node = cast(self.render_node, drawable)
-            self.enabled_effects = [state for state in self.enabled_effects if state[0].get() is not None]
-            state = next((state for state in self.enabled_effects if state[0].get() == node), None)
-            if enabled == (state is not None):
-                return False
-            if enabled and state is None:
-                added = self.effect.get(node) is None
-                if added:
-                    node.setLiquidGlassEffectAllowed()
-                original = self.glass_provider.get(node)
-                self.enabled_effects.append((self.weak(node), added, original))
-                node.setColorProvider(self.chat_glass.bottomPanelChatActivity(provider))
-                self.apply_glass_tint(node)
-            elif not enabled and state is not None:
-                self.enabled_effects.remove(state)
-                if state[1]:
-                    self.effect.set(node, None)
-                    self.fill.get(node).setRenderEffect(None)
-                node.setColorProvider(state[2])
-            node.invalidateDisplayList()
-        drawable.setRadius(jfloat(self.dp(height / 2)))
-        drawable.invalidateSelf()
-        return self.render_node is not None
+    def style_background(self, drawable, height):
+        if drawable is not None and self.blurred_drawable.getClass().isInstance(drawable):
+            drawable = cast(self.blurred_drawable, drawable)
+            drawable.setRadius(jfloat(self.dp(height / 2)))
+            drawable.invalidateSelf()
 
     def on_plugin_unload(self):
-        self.active = False
         for hook in self.hooks:
             self.unhook_method(hook)
         for ref in self.fragments:
@@ -15415,6 +15195,8 @@ class PluginSettingRows(PluginFeature):
 
 
 class MediaLibraryPrefetch(PluginFeature):
+    RETRY_DELAY = 5
+
     def on_plugin_load(self):
         layout = jclass("org.telegram.ui.Components.SharedMediaLayout").getClass()
         page = jclass("org.telegram.ui.Components.SharedMediaLayout$MediaPage").getClass()
@@ -15440,7 +15222,7 @@ class MediaLibraryPrefetch(PluginFeature):
         self.fast_scroll_loading = field(data, "loadingAfterFastScroll")
         self.looper = jclass("android.os.Looper")
         self.ui_thread = self.looper.getMainLooper()
-        self.request_failed = False
+        self.retry_after = 0
         events = jclass("org.telegram.messenger.NotificationCenter")
         self.hooks = [
             self.hook_method(method(layout, "checkLoadMoreScroll", 3), after=self.after_scroll_check),
@@ -15462,7 +15244,7 @@ class MediaLibraryPrefetch(PluginFeature):
                 media.remove(index)
 
     def after_scroll_check(self, param):
-        if self.request_failed or self.looper.myLooper() != self.ui_thread:
+        if self.looper.myLooper() != self.ui_thread or (self.retry_after and monotonic() < self.retry_after):
             return
         layout, (page, listing, manager) = param.thisObject, param.args
         kind = self.selected.getInt(page)
@@ -15508,12 +15290,29 @@ class MediaLibraryPrefetch(PluginFeature):
                 1, parent.getClassGuid(), int(data.requestIndex), None, None, self.skip_photos.getBoolean(None))
         except Exception as error:
             self.loading.setBoolean(data, False)
-            self.request_failed = True
-            self.log(f"Media library prefetch fell back to native scrolling: {type(error).__name__}")
+            self.retry_after = monotonic() + self.RETRY_DELAY
+            self.log(f"Media library prefetch will retry after {type(error).__name__}")
+        else:
+            self.retry_after = 0
 
     def on_plugin_unload(self):
         for hook in self.hooks:
             self.unhook_method(hook)
+
+
+class NativeVideoPause(PluginFeature):
+    def on_plugin_load(self):
+        viewer = jclass("org.telegram.ui.PhotoViewer").getClass()
+        self.setting = jclass("tw.nekomimi.nekogram.NekoConfig").autoPauseVideo
+        self.hook = self.hook_method(method(viewer, "onStop", 0), before=self.keep_video_playing)
+
+    def keep_video_playing(self, param):
+        if not self.setting.Bool() and param.thisObject.getVideoPlayer() is not None:
+            # PhotoViewer.onStop only pauses the current player. onPause already honors the switch.
+            param.setResult(None)
+
+    def on_plugin_unload(self):
+        self.unhook_method(self.hook)
 
 
 FEATURES = (
@@ -15526,6 +15325,7 @@ FEATURES = (
     (MainTabsGlass, ("main_tabs_glass",)),
     (ChatFolderReturn, ("chat_folder_return",)),
     (TenThousandCounts, ()),
+    (NativeVideoPause, ()),
     (VideoSeekbarGestureInsets, ("video_toolbar", "photo_shadows", "album_thumbnails", "bookmarks",
                                "double_tap", "double_tap_seek", "hold_speed",
                                "pinch", "fullscreen_swipe", "orientation",
@@ -15764,6 +15564,7 @@ class NagramXFMediaSuite(BasePlugin):
                     component.on_sidebar_continue = self.continue_sidebar_page
                 if feature is SystemVideoPip:
                     component.on_background_handoff = self.keep_video_timer
+                    component.on_enter_video_pip = self.prepare_video_pip
                     component.autoplay_timer_due = self.video_timer_due
                     component.make_playback_mode_capsule = self.make_playback_mode_capsule
                 if feature is MediaSleepTimer:
@@ -15873,6 +15674,15 @@ class NagramXFMediaSuite(BasePlugin):
         timer = self.components.get(MediaSleepTimer)
         if timer is not None:
             timer[1].follow_background_audio(viewer)
+
+    def prepare_video_pip(self, viewer):
+        timer = self.components.get(MediaSleepTimer)
+        if timer is not None:
+            timer[1].dismiss_timer_ui(viewer)
+        video = self.components.get(VideoSeekbarGestureInsets)
+        if video is not None:
+            video[1].remember_pip_chat_return(viewer)
+            video[1].leave_adjustments(viewer, entering_pip=True)
 
     def video_timer_due(self, player):
         timer = self.components.get(MediaSleepTimer)

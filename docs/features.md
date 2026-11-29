@@ -1,6 +1,6 @@
 # Features
 
-This inventory describes the v1.8.0 source build. Switches are in **NagramXF Enhancements** settings. Player-menu options and automatic behavior are listed here as well.
+This inventory describes v1.8.19. Switches are in **NagramXF Enhancements** settings. Player-menu options and automatic behavior are listed here as well.
 
 ## Media browsing {#media-browsing}
 
@@ -92,7 +92,7 @@ Set the interval, strength, and rate limit for brightness and volume ticks. Defa
 | --- | --- |
 | Video playback mode choices | Enable the switch to choose **Loop**, **Stop after this**, or **Continuous play** in the gear menu. Only one mode can be active. Continuous play skips non-video items and continues to the next available video in the same chat, both in the viewer and when listening in the background. |
 | Listen in background | Turn on the headphone switch in the gear menu. The choice is remembered per chat. Use the in-app top playback bar or Android media controls after leaving the viewer. Enabling it also suppresses automatic picture-in-picture when you go to the home screen. Paused video stays paused, and tapping the playback bar can return you to the video. |
-| System picture-in-picture | Enter Android picture-in-picture from the video menu after granting permission. Play, pause, and 15-second skips are available. Docking or undocking the floating window preserves playback state. |
+| System picture-in-picture | Enter Android picture-in-picture from the video menu after granting permission. Play, pause, and 15-second skips are available. Docking or undocking the floating window preserves playback state. Viewer controls hide as the Home gesture starts shrinking the video and restore when the window expands. |
 | System controls for video | The separate switch enables Android media controls for video, including play, pause, and 15-second skips. Where available, the caption supplies the title, the chat name supplies the artist, and the card shows artwork. Videos without their own caption can use the album caption. |
 | Music player layout | The two-row toolbar includes playback, track navigation, seeking, speed, and **Show in chat**. The clock appears when the sleep timer is enabled. The top mini player also keeps a speed control. |
 | Hide Add to Profile | A separate switch hides **Add to Profile** in the full music player. |

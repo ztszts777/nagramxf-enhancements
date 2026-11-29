@@ -2,6 +2,92 @@
 
 This page summarizes major changes. The [full development history](/zh-cn/changelog) includes intermediate versions. Downloadable packages and individual release notes are listed on [GitHub Releases](https://github.com/ztszts777/nagramxf-enhancements/releases).
 
+## v1.8.19 · Picture-in-picture and media loading {#v1819}
+
+Changes since v1.8.1.
+
+- Hide viewer controls and menus when the system starts shrinking the video. Reuse the video surface between fullscreen and PiP to reduce flicker.
+- Fix the crop when expanding PiP on a landscape tablet. Keep the chat at its original position on leaving the viewer after a PiP round trip.
+- Respect NagramXF's **Auto-pause video** setting in Recents.
+- Restore adjacent-media preloading and resume shared-media preloading after temporary errors.
+- Show ztszts777 as the suite's author in the plugin list. The source retains TGFastViewer's original attribution and MIT notice.
+
+Requires NagramXF 13.2.2 or newer with the plugin engine. APK interfaces were checked against build 1253. [Install or update](/installation#install) · [GitHub Release](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.8.19)
+
+### Development builds between v1.8.1 and v1.8.19
+
+#### v1.8.18 · Picture-in-picture crop timing {#v1818}
+
+- Refresh the expand crop once Android reports the small window's position.
+
+#### v1.8.17 · Picture-in-picture expansion and chat position {#v1817}
+
+- Use the video bounds for the system expand animation so a portrait video opens without squeezing the landscape window's black bars into the small window.
+- Skip the native 1 ms refresh seek when the video surface is reused, reducing black flashes during rapid picture-in-picture cycles.
+- Restore the tablet's chat scroll position after expanding picture-in-picture. If playback moved to another message, return to that message.
+
+#### v1.8.16 · Continuous picture-in-picture video handoff {#v1816}
+
+- Transfer the original video surface using NagramXF's native path. Hide controls when shrinking starts and hand off playback when the system finishes shrinking the window.
+
+#### v1.8.15 · Keep the video frame through the picture-in-picture handoff {#v1815}
+
+- Prepare the transition frame before the old video surface is released and keep it until the first picture-in-picture frame is committed.
+
+#### v1.8.14 · Cover the picture-in-picture handoff {#v1814}
+
+- Show the last video frame during handoff until the picture-in-picture view draws a new frame. Keep the original control timing.
+
+#### v1.8.13 · Restore picture-in-picture control timing {#v1813}
+
+- Restore the video rendering and picture-in-picture path from 1.8.10 so the controls hide when the system animation starts.
+
+#### v1.8.12 · Video surface reuse in picture-in-picture {#v1812}
+
+- With system picture-in-picture enabled, use the native TextureView path to carry the same video surface between full-screen and picture-in-picture playback.
+
+#### v1.8.11 · Picture-in-picture final-frame handoff {#v1811}
+
+- Keep the last frame in the old window until the picture-in-picture view has drawn its first video frame.
+
+#### v1.8.10 · Picture-in-picture first-frame handoff {#v1810}
+
+- Hide the controls at the start of the system animation without toggling the status bar. Keep the original video surface attached during the shrink and restore the controls as soon as the native player window returns.
+
+#### v1.8.9 · Video playback in Recents {#v189}
+
+- Video audio keeps playing in Recents when NagramXF's native auto-pause setting is off.
+
+#### v1.8.8 · Automatic picture-in-picture animation {#v188}
+
+- Restore the full-screen shrink animation on a quick Home swipe. Keep the player controls visible in Recents. Hide them when Android confirms picture-in-picture entry and restore them when the player returns.
+
+#### v1.8.7 · Picture-in-picture handoff on a quick Home swipe {#v187}
+
+- When the system requests picture-in-picture for a full-screen video, dismiss the menus and hide the playback controls before opening the system window. Restore the previous controls on return.
+
+#### v1.8.6 · Picture-in-picture control timing {#v186}
+
+- Use the window-focus event to hide menus, captions, and playback controls at the start of the Home gesture. Restore their previous state on return.
+
+#### v1.8.5 · Picture-in-picture menu dismissal {#v185}
+
+- Dismiss open playback settings and overflow menus through their native immediate-close path before handing the player window to picture-in-picture.
+
+#### v1.8.4 · Native picture-in-picture handoff {#v184}
+
+- Advance NagramXF's native video and window handoff when Android requests picture-in-picture. NagramXF restores the player window on return.
+
+#### v1.8.3 · Picture-in-picture controls {#v183}
+
+- Hide playback controls, the seek bar, and the caption as the picture-in-picture transition begins. Restore their previous visibility when returning to the player.
+
+#### v1.8.2 · Compatibility cleanup and fixes {#v182}
+
+- Remove compatibility code for older picture-in-picture, ExoPlayer, and glass rendering paths. The minimum client version is NagramXF 13.2.2.
+- Fix fast-viewer initialization in the combined plugin and restore shared media preloading after temporary failures.
+- Prepare Android picture-in-picture before leaving a playing video for Home or Recents. Hide viewer controls during the transition, and preserve the native media-service path if notification publication fails.
+
 ## v1.8.1 · Client requirement and feature updates {#v181}
 
 This version requires NagramXF 13.2.2 or newer with the plugin engine. APK interface checks use build 1253. The changes below are relative to the previous public release, v1.7.1.

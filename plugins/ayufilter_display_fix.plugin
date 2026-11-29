@@ -12,7 +12,7 @@ __name__ = "AyuGram 消息过滤显示修复"
 __description__ = "修复过滤后的日期、聊天预览、置顶消息和共享媒体列表，沿用聊天自己的过滤规则。"
 __author__ = "Codex"
 __version__ = "1.1.1"
-__app_version__ = ">=12.10.1"
+__app_version__ = ">=13.2.2"
 
 PAGE_SIZE = 32
 PREVIEW_CACHE_SIZE = 768

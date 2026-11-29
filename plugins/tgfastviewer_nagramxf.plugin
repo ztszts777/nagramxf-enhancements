@@ -36,7 +36,7 @@ __name__ = "TG快点滑 · NagramXF"
 __description__ = "从打开的媒体附近快速加载、持续补页，并保留完整相册分组。"
 __author__ = "dunxuan / NagramXF adaptation"
 __version__ = "1.0.4"
-__app_version__ = ">=12.10.1"
+__app_version__ = ">=13.2.2"
 
 TAG = "TgFastViewerNative"
 WINDOW = 64
@@ -141,15 +141,15 @@ class FastViewerPlugin(BasePlugin):
         self.enabled = True
         self.hooks = []
         try:
-            for method, before, after in (
+            for target, before, after in (
                 (self.load_media, self.before_load, None),
                 (draw, self.before_draw, None),
                 (notification, self.before_notification, self.after_notification),
                 (self.set_index, None, self.after_index),
             ):
-                handle = self.hook_method(method, before=before, after=after)
+                handle = self.hook_method(target, before=before, after=after)
                 if handle is None:
-                    raise RuntimeError(f"Hook rejected for {method.getName()}")
+                    raise RuntimeError(f"Hook rejected for {target.getName()}")
                 self.hooks.append(handle)
         except Exception:
             self.enabled = False

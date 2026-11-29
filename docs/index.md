@@ -31,4 +31,4 @@ features:
     linkText: Bookmarks and chat features
 ---
 
-v1.8.1 requires NagramXF 13.2.2 or newer with the plugin engine. [See supported versions and installation](/installation).
+v1.8.19 requires NagramXF 13.2.2 or newer with the plugin engine. [See supported versions and installation](/installation).

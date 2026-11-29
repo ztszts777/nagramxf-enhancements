@@ -2982,6 +2982,7 @@ return_viewer.getCurrentMessageObject = lambda: merged_photo
 return_window.width, return_window.height = 720, 360
 chat_layout.width, chat_layout.height = 720, 360
 native_chat_events.clear()
+old_return_java = return_scope["jclass"]
 return_scope["run_on_ui_thread"] = lambda callback, _: scheduled_return.append(callback)
 try:
     library_plugin.before_viewer_close(Obj(thisObject=return_viewer, args=[True, True]))
@@ -3003,7 +3004,41 @@ try:
     library_plugin.remember_opening_chat_viewport(return_viewer, first_video)
     scheduled_return.pop(0)()
     assert native_chat_events.count((23, 0, False, 1, True, 0)) == 1
+
+    # A landscape tablet does not need a second scroll to repair a late native jump.
+    return_window.width, return_window.height = 1000, 720
+    chat_layout.width, chat_layout.height = 1000, 720
+    return_chat.getClassGuid = lambda: 77
+    native_return_logs = []
+    return_scope["jclass"] = lambda _: Obj(i=lambda _, message: native_return_logs.append(message))
+    for message in (first_video, merged_photo):
+        returned.clear()
+        native_chat_events.clear()
+        return_viewer.getCurrentMessageObject = lambda: first_video
+        library_plugin.remember_opening_chat_viewport(return_viewer, first_video)
+        assert library_plugin.opening_chat_viewport[-1] is portrait_state
+        library_plugin.remember_pip_chat_return(return_viewer)
+        resume_jump.pending, resume_jump.unread = True, False
+        library_plugin.before_chat_resume(Obj(thisObject=return_chat))
+        assert not resume_jump.pending
+        resume_jump.pending = resume_jump.unread = True
+        library_plugin.before_chat_resume(Obj(thisObject=return_chat))
+        assert resume_jump.pending
+        resume_jump.pending = resume_jump.unread = False
+        return_viewer.getCurrentMessageObject = lambda: message
+        library_plugin.before_viewer_close(Obj(thisObject=return_viewer, args=[True, False]))
+        library_plugin.after_viewer_closed(Obj(thisObject=return_viewer))
+        for _ in range(45):
+            if not scheduled_return:
+                break
+            scheduled_return.pop(0)()
+        assert not scheduled_return and library_plugin.pending_chat_reflow is None
+        assert library_plugin.pip_chat_viewer is None
+        assert not returned
+        assert native_chat_events.count((23, 0, False, 1, True, 0)) == (message is merged_photo)
+    assert native_return_logs == ["Canceled the native chat's queued jump to latest"] * 2
 finally:
+    return_scope["jclass"] = old_return_java
     return_scope["run_on_ui_thread"] = old_return_scheduler
 # The previous chat is paused and removed from the hierarchy before the destination opens a video.
 # Check that only the old viewport is restored, even if onResume beats the portrait resize.
@@ -3931,6 +3966,7 @@ try:
     landscape.status_insets = Obj(of=lambda *edges: edges)
     native = Obj(animator=None)
     landscape.action_bar_animator = Obj(get=lambda _: native.animator)
+    landscape.status_animation_enabled = Obj(getBoolean=bool)
     landscape.call = lambda _, name, *args: True if name == "isStatusBarVisible" else completions.append(args[0])
     landscape.boolean = bool
     landscape_bar.alpha = 1.0
@@ -3950,7 +3986,7 @@ try:
         return animator
 
     native.animator = bar_animator()
-    hide = Obj(thisObject=landscape_viewer, args=[False, True])
+    hide = Obj(thisObject=landscape_viewer, args=[False, True, True])
     landscape.before_status_toggle(hide)
     landscape.hold_status_flags(Obj(thisObject=landscape_viewer, args=[False], setResult=held_flags.append))
     landscape.after_status_toggle(hide)
@@ -3965,7 +4001,7 @@ try:
     assert frames[-1] == ((0, 12, 0, 0), 0.5, 0.5)
 
     previous = native.animator
-    show = Obj(thisObject=landscape_viewer, args=[True, True])
+    show = Obj(thisObject=landscape_viewer, args=[True, True, True])
     landscape.before_status_toggle(show)
     previous.listener.onAnimationEnd(previous)
     native.animator = bar_animator()
@@ -4381,6 +4417,9 @@ top_scroll.getScrollY = lambda: 0
 top_scroll.translation = 0.0
 top_scroll.getTranslationY = lambda: top_scroll.translation
 top_scroll.setTranslationY = lambda value: setattr(top_scroll, "translation", value)
+top_scroll.alpha = 1.0
+top_scroll.getAlpha = lambda: top_scroll.alpha
+top_scroll.setAlpha = lambda value: setattr(top_scroll, "alpha", value)
 top_scroll.canScrollVertically = lambda _: False
 top_drawer.getLocationInWindow = lambda origin: None
 top_entry = Obj(viewer_ref=plugin.weak_reference(viewer), scroll=top_scroll,
@@ -4600,7 +4639,7 @@ caption_plugin.sync_footer_shadow = lambda *_: None
 caption_plugin.draw_player_shadows = lambda *_: None
 caption_plugin.video_surface = lambda _: False
 caption_plugin.sync_caption_shadow(Obj(thisObject=top_drawer, args=[None]))
-assert shade.getAlpha() == 0
+assert shade.getAlpha() == top_scroll.getAlpha() == 0
 
 
 def fake_panel(background):
@@ -5480,7 +5519,7 @@ modern_player = Obj(player=modern_engine)
 modern_activity = Obj(isInPictureInPictureMode=lambda: False)
 modern_viewer = Obj(getVideoPlayer=lambda: modern_player, getParentActivity=lambda: modern_activity)
 modern_session = object()
-modern_pip.modern_pip = value_field(modern_session)
+modern_pip.pip_session = value_field(modern_session)
 modern_pip.ordinary_video = lambda _: True
 modern_events = []
 modern_pip.sync_card = lambda source: (modern_events.append(source), setattr(modern_pip, "card", Obj(source=source)))
@@ -5494,8 +5533,9 @@ assert modern_events[0] is modern_events[1]
 modern_pip.background_choice = (Obj(get=lambda: modern_viewer), None)
 modern_pip.background_armed = lambda _: True
 modern_pip.start_background = lambda owner: modern_events.append(owner)
-modern_pip.filter_modern_pip_candidate(Obj(getResult=lambda: modern_session, setResult=modern_events.append))
-modern_pip.before_modern_activity_leave(Obj(thisObject=modern_activity))
+modern_pip.primary_viewer = value_field(modern_viewer)
+modern_pip.filter_pip_candidate(Obj(getResult=lambda: modern_session, setResult=modern_events.append))
+modern_pip.before_activity_leave(Obj(thisObject=modern_activity))
 assert modern_events[-2:] == [None, modern_viewer]
 assert ayu.media_cursor(50, 100, 20, False) == (50, 50)
 assert ayu.media_cursor(-20, -40, -70, True) == (-20, -70)
@@ -5529,27 +5569,14 @@ media_fix.hide_mode = Obj(getBoolean=lambda _: chat_mode.hiding)
 assert media_fix.media_hidden(member, chat_media)
 chat_mode.hiding = False
 assert not media_fix.media_hidden(member, chat_media)
-assert pip.video_dimensions(Obj(width=1920, height=1080, unappliedRotationDegrees=90), 0, 0) == (1080, 1920)
-assert pip.video_dimensions(Obj(width=1920, height=1080, unappliedRotationDegrees=0), 0, 0) == (1920, 1080)
-assert pip.video_dimensions(Obj(width=0, height=0), 720, 1280) == (720, 1280)
-
 events = []
-state = Obj(in_pip=False, accepted=True, priority=True, internal=False, available=True)
+state = Obj(in_pip=False, accepted=True, permitted=True, playing=True, playback_state=3)
 engine = Obj(
     getPlayWhenReady=lambda: state.playing,
     getPlaybackState=lambda: state.playback_state,
     pause=lambda: events.append("pause"),
     play=lambda: events.append("play"),
     seekTo=lambda position: events.append(("seek", position)),
-)
-controller = Obj(getHandler=lambda: "handler")
-source = Obj(
-    controller=controller,
-    invalidatePosition=lambda: events.append("position"),
-    invalidateAvailability=lambda: events.append("availability"),
-    isAvailable=lambda: state.available,
-    buildPictureInPictureParams=lambda: "params",
-    getPlayer=lambda: engine,
 )
 
 
@@ -5560,52 +5587,253 @@ def enter(params):
 
 activity = Obj(isInPictureInPictureMode=lambda: state.in_pip, enterPictureInPictureMode=enter)
 viewer = Obj(getParentActivity=lambda: activity)
+source = pip.ViewerPlaybackSource(viewer)
+viewer.getVideoPlayer = lambda: Obj(player=engine)
 plugin = pip.SystemVideoPip()
-plugin.ensure_source = lambda _: source
-plugin.maximum = Obj(get=lambda _: source if state.priority else None)
-plugin.handler_internal = Obj(getBoolean=lambda _: state.internal)
-plugin.start_enter = Obj(invoke=lambda handler, args: events.append(("host", handler)))
-plugin.no_args = []
-assert plugin.enter(viewer)
-assert events == ["position", "availability", ("platform", "params"), ("host", "handler")]
+host, session = object(), Obj(isAlive=lambda: True)
+plugin.system_host = value_field(host)
+plugin.host_activity = value_field(activity)
+plugin.host_active = value_field(None)
+plugin.pip_coordinator = Obj(getInstance=lambda: object())
+plugin.pip_environment = Obj(canUseSystemPip=lambda _: state.permitted)
+plugin.ensure_pip_session = Obj(invoke=lambda *_: events.append("session"))
+plugin.pip_session = value_field(session)
+plugin.host_params = Obj(invoke=lambda *_: "params")
+plugin.host_enter = Obj(invoke=lambda *_: events.append("host-enter"))
+plugin.host_exit = Obj(invoke=lambda *_: events.append("host-exit"))
+plugin.no_args, plugin.object_args = [], list
+assert plugin.enter_system_pip(viewer)
+assert events == ["session", "host-enter", ("platform", "params")]
 events.clear()
 state.accepted = False
-assert not plugin.enter(viewer)
-assert events == ["position", "availability", ("platform", "params")]
+assert not plugin.enter_system_pip(viewer)
+assert events == ["session", "host-enter", ("platform", "params"), "host-exit"]
 events.clear()
-state.priority = False
-assert not plugin.enter(viewer)
-assert events == ["position", "availability"]
-events.clear()
-state.priority = True
-state.internal = True
-assert plugin.enter(viewer)
-assert events == ["position", "availability"]
-events.clear()
+state.permitted = False
+assert not plugin.enter_system_pip(viewer)
+assert not events
 state.in_pip = True
-assert plugin.enter(viewer)
+assert plugin.enter_system_pip(viewer)
 assert not events
 
-source.delegate = viewer
+state.in_pip, state.permitted = False, True
 plugin.active = True
-plugin.stash_source = Obj(get=lambda handler: handler.source)
-plugin.viewer_type = Obj(isInstance=lambda delegate: delegate is viewer)
-plugin.source = Obj(get=lambda delegate: source)
-docked = Obj(thisObject=Obj(source=source), setResult=lambda _: events.append("skip"))
-
-# While docked the app must neither auto-pause nor auto-play a manually paused video.
-for original in (engine.pause, engine.play):
-    events.clear()
-    plugin.before_stash_playback(docked)
-    if not events:
-        original()
-    assert events == ["skip"]
+plugin.primary_viewer = value_field(viewer)
+plugin.ordinary_video = lambda _, **kwargs: True
+playing_video = Obj(playing=True)
+plugin.pip_content = value_field(Obj(isPrimaryVisible=lambda: True,
+                                     needsPipOutsideApp=lambda: playing_video.playing))
+plugin.background_armed = lambda _: False
+selection = Obj(thisObject=host, getResult=lambda: None, setResult=events.append)
+plugin.filter_pip_candidate(selection)
+assert events == [session]
 events.clear()
-plugin.before_stash_playback(Obj(thisObject=Obj(source=Obj(delegate=object())), setResult=docked.setResult))
-plugin.before_stash_playback(Obj(thisObject=Obj(source=Obj(delegate=viewer)), setResult=docked.setResult))
-plugin.flags = {"system_pip": False}
-plugin.before_stash_playback(docked)
+playing_video.playing = False
+plugin.filter_pip_candidate(selection)
 assert not events
+selection.getResult = lambda: object()
+plugin.filter_pip_candidate(selection)
+assert not events
+plugin.host_candidate = value_field(session)
+plugin.before_leave(Obj(thisObject=viewer, setResult=events.append))
+assert events == [None]
+events.clear()
+plugin.host_active = value_field(session)
+assert plugin.enter_system_pip(viewer) and not events
+plugin.host_active = value_field(None)
+plugin.pip_ui, plugin.background_choice = None, None
+plugin.weak = lambda owner: Obj(get=lambda: owner)
+plugin.java_boolean = bool
+plugin.pip_log = Obj(i=lambda _, message: events.append(message))
+viewer.isVisible = lambda: True
+controls = Obj(chrome=True, playback=True)
+plugin.viewer_controls_visible = Obj(getBoolean=lambda _: controls.chrome)
+plugin.video_controls_visible = Obj(getBoolean=lambda _: controls.playback)
+
+
+def record_pip_controls(name):
+    def toggle(_, args):
+        visible, animated = args[:2]
+        assert not animated
+        setattr(controls, name, visible)
+        events.append((name, visible))
+    return Obj(invoke=toggle)
+
+
+plugin.toggle_viewer_controls = record_pip_controls("chrome")
+plugin.toggle_viewer_controls_for_pip = record_pip_controls("chrome")
+plugin.pip_chrome_params = object()
+plugin.toggle_video_controls = record_pip_controls("playback")
+plugin.has_pip = True
+plugin.surface_preference_owner = None
+renderer = Obj(use_surface=True)
+plugin.allow_video_surface = Obj(getBoolean=lambda _: renderer.use_surface,
+                                 setBoolean=lambda _, value: setattr(renderer, "use_surface", value))
+surface_creation = Obj(thisObject=viewer)
+plugin.before_video_surface_creation(surface_creation)
+assert not renderer.use_surface
+plugin.after_video_surface_creation(surface_creation)
+assert renderer.use_surface
+plugin.flags = {"system_pip": False}
+plugin.before_video_surface_creation(surface_creation)
+assert renderer.use_surface
+plugin.flags = {}
+plugin.on_enter_video_pip = lambda _: events.append("dismiss plugin overlays")
+gear_menu = Obj(showing=True)
+gear_menu.isShowing = lambda: gear_menu.showing
+
+
+def dismiss_gear(animated):
+    gear_menu.showing = False
+    events.append(("gear", animated))
+
+
+gear_menu.dismiss = dismiss_gear
+plugin.menu, plugin.video_settings = value_field(None), value_field(object())
+plugin.menu_popup = value_field(gear_menu)
+# Leaving for Recents does not change the player UI. Neither does a non-entry PiP state.
+plugin.before_activity_leave(Obj(thisObject=activity))
+transition = Obj(starting=False, isTransitioningToPip=lambda: transition.starting)
+transition_hook = Obj(thisObject=host, args=[transition], setResult=events.append)
+plugin.before_pip_ui_transition(transition_hook)
+assert not events and gear_menu.showing and controls.chrome and controls.playback
+
+# Hide the UI while the original video surface remains attached during the swipe animation.
+transition.starting = True
+plugin.before_pip_ui_transition(transition_hook)
+assert events == [("gear", False), ("playback", False), ("chrome", False), "dismiss plugin overlays",
+                  "Viewer controls hidden: Android PiP transition", None]
+entry = Obj(thisObject=host, args=[session])
+plugin.before_system_pip_enter(entry)
+assert len(events) == 6
+state.in_pip = True
+plugin.restore_system_pip_ui(activity)
+assert not controls.chrome and not controls.playback
+plugin.after_system_pip_exit(Obj(thisObject=host))
+assert controls.chrome and controls.playback and plugin.pip_ui is None
+state.in_pip = False
+events.clear()
+
+# Native entry covers manual PiP and platform versions without a starting callback.
+plugin.before_system_pip_enter(entry)
+assert events[-1] == "Viewer controls hidden: native entry"
+plugin.after_system_pip_exit(Obj(thisObject=host))
+assert controls.chrome and controls.playback and plugin.pip_ui is None
+events.clear()
+
+# The native resume workaround is only skipped for an existing texture and the same player.
+plugin.background_before_pause = None
+plugin.pip_resume_player = plugin.resume_seek_player = None
+plugin.host_active = value_field(session)
+plugin.uses_video_surface = Obj(getBoolean=lambda _: False)
+texture_state = Obj(available=True)
+plugin.host_target = value_field(Obj(hasSurfaceTexture=lambda: texture_state.available))
+wrapped_player, get_player = viewer.getVideoPlayer(), viewer.getVideoPlayer
+viewer.getVideoPlayer = lambda: wrapped_player
+host_hook = Obj(thisObject=host)
+resume_hook = Obj(thisObject=viewer)
+seek_hook = Obj(thisObject=wrapped_player, setResult=events.append)
+plugin.pip_ui = (plugin.weak(viewer), session, True, True)
+plugin.before_system_pip_exit(host_hook)
+plugin.before_viewer_resume(resume_hook)
+plugin.before_resume_seek(Obj(thisObject=object(), setResult=events.append))
+assert not events
+plugin.before_resume_seek(seek_hook)
+plugin.before_resume_seek(seek_hook)
+assert events == [None, "Kept playback position on PiP return"]
+plugin.after_viewer_resume(resume_hook)
+texture_state.available = False
+events.clear()
+plugin.before_system_pip_exit(host_hook)
+plugin.before_viewer_resume(resume_hook)
+plugin.before_resume_seek(seek_hook)
+plugin.after_viewer_resume(resume_hook)
+assert not events
+viewer.getVideoPlayer = get_player
+
+
+class PipBounds:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+    def width(self):
+        return self.right - self.left
+
+    def height(self):
+        return self.bottom - self.top
+
+    def isEmpty(self):
+        return self.width() <= 0 or self.height() <= 0
+
+    def contains(self, other):
+        return (self.left <= other.left and self.top <= other.top
+                and self.right >= other.right and self.bottom >= other.bottom)
+
+    def offset(self, dx, dy):
+        self.left += dx
+        self.right += dx
+        self.top += dy
+        self.bottom += dy
+
+    def toShortString(self):
+        return str((self.left, self.top, self.right, self.bottom))
+
+
+pinned_bounds = PipBounds(2036, 1084, 2576, 2044)
+display_bounds = PipBounds(0, 0, 3392, 2400)
+reported_bounds = Obj(current=display_bounds)
+video_hint = PipBounds(1021, 0, 2371, 2400)
+activity.getWindowManager = lambda: Obj(
+    getCurrentWindowMetrics=lambda: Obj(getBounds=lambda: reported_bounds.current),
+    getMaximumWindowMetrics=lambda: Obj(getBounds=lambda: display_bounds),
+)
+activity.getWindow = lambda: Obj(getDecorView=lambda: Obj(
+    getWidth=display_bounds.width, getHeight=display_bounds.height,
+))
+params_key = Obj(value="native")
+plugin.host_params_key = Obj(get=lambda _: "native", set=lambda _, value: setattr(params_key, "value", value))
+plugin.pip_rect = lambda bounds: PipBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+plugin.pip_params_builder = lambda _: Obj(
+    setSourceRectHint=lambda bounds: Obj(build=lambda: bounds),
+)
+crop_hook = Obj(thisObject=host, args=[session], setResult=events.append,
+                getResult=lambda: Obj(getSourceRectHint=lambda: video_hint))
+plugin.correct_pip_expand_crop(crop_hook)
+assert not events  # Full-screen params still use the native enter crop.
+state.in_pip = True
+plugin.correct_pip_expand_crop(crop_hook)
+assert not events  # The activity callback may arrive before new window bounds.
+plugin.pip_crop_ready = False
+session.invalidate = lambda: plugin.correct_pip_expand_crop(crop_hook)
+crop_scope = plugin.after_system_pip_complete.__globals__
+old_crop_scheduler = crop_scope["run_on_ui_thread"]
+pending_crop = []
+crop_scope["run_on_ui_thread"] = lambda callback, _: pending_crop.append(callback)
+try:
+    plugin.after_system_pip_complete(host_hook)
+    pending_crop.pop(0)()
+    assert not events and len(pending_crop) == 1
+    reported_bounds.current = pinned_bounds
+    pending_crop.pop(0)()
+    assert not pending_crop and plugin.pip_crop_ready
+finally:
+    crop_scope["run_on_ui_thread"] = old_crop_scheduler
+assert events.pop() == "Configured expand crop: (1021, 0, 2371, 2400)"
+corrected = events.pop()
+assert corrected.toShortString() == "(-1015, -1084, 335, 1316)"
+assert params_key.value == "native|" + corrected.toShortString()
+corrected.offset(pinned_bounds.left, pinned_bounds.top)
+assert corrected.toShortString() == video_hint.toShortString() == "(1021, 0, 2371, 2400)"
+assert display_bounds.contains(corrected)
+tablet_layout_hook = Obj(thisObject=activity, setResult=events.append)
+plugin.before_pip_tablet_layout(tablet_layout_hook)
+assert events == [None, "Kept the native tablet panes during PiP resize"]
+events.clear()
+state.in_pip = False
+plugin.before_pip_tablet_layout(tablet_layout_hook)
+assert not events
+plugin.pip_ui = None
+plugin.host_active = value_field(None)
 
 card = pip.PlaybackCard.__new__(pip.PlaybackCard)
 card.source = source
@@ -5622,7 +5850,7 @@ events.clear()
 card.plugin.card = None
 card.on_action(pip.PLAY_PAUSE)
 assert not events
-print("Passed native PiP routing, edge docking, device refusal, duplicate-entry guards, and media actions")
+print("Passed native PiP routing, device refusal, duplicate-entry guards, and media actions")
 
 available_thumbnail = object()
 first_publication, frame_reads = [], []
@@ -5639,7 +5867,6 @@ art_card.plugin = Obj(
 art_card.source = Obj(delegate=art_viewer)
 art_card.cover_key = art_card.cover = art_card.pending_cover = None
 art_card.media_details = lambda _: ("cover-key", "视频", "聊天")
-art_card.remote, art_card.remote_playing = object(), True
 art_card.read_thumbnail = lambda _: available_thumbnail
 art_card.publish(art_engine)
 assert first_publication == [available_thumbnail] and art_card.cover_key == "cover-key"
@@ -5651,7 +5878,8 @@ art_card.capture_cover("cover-key", 0)
 assert frame_reads == [("cover-key", 640)]
 
 background_plugin = pip.SystemVideoPip()
-background_plugin.modern_pip = None
+background_plugin.pip_ui = None
+background_plugin.primary_viewer = value_field(None)
 background_plugin.background = None
 source_doc = Obj(id=12, access_hash=34, file_reference=b"ref", date=23, size=1000, dc_id=4,
                  file_name="test.mkv", file_name_fixed="test.mkv", mime_type="video/x-matroska", attributes=["video"])
@@ -5801,12 +6029,11 @@ visual_engine = Obj(
     getPlaybackParameters=lambda: Obj(speed=1.0),
     pause=lambda: setattr(playback_state, "paused", True),
 )
-visual.plugin, visual.source = background_plugin, Obj(getPlayer=lambda: visual_engine, controller=Obj(activity="video"))
+visual.plugin, visual.source = background_plugin, Obj(getPlayer=lambda: visual_engine, delegate=viewer)
 visual.tag, visual.cover, visual.open_player = "video-session", None, None
 visual.media_details = lambda _: ("video-key", "视频", "视频聊天")
-visual.remote = JavaList([Obj(getActionIntent=lambda: None) for _ in range(3)])
+visual.pending = {code: None for code in (pip.BACK, pip.PLAY_PAUSE, pip.FORWARD)}
 visual.last_publication, visual.service_publication = ("video-key", True), None
-visual.native_bindings = None
 background_plugin.card = visual
 background_plugin.visual_owner = None
 background_plugin.active = True
@@ -5820,29 +6047,26 @@ assert publications[-1][2].calls["setStyle"][0].calls["setMediaSession"] == ("to
 assert focus_events[-1].calls["setState"] == (3, 8000, 1.0)
 assert publications[-1][2].calls["setContentTitle"] == ("视频",)
 
-pip_state = Obj(active=True)
-pip_session = Obj(setActive=lambda value: setattr(pip_state, "active", value),
-                  getSessionToken=lambda: Obj(getToken=lambda: "native-video-token"),
-                  setMetadata=lambda _: None)
-background_plugin.session = value_field(pip_session)
-background_plugin.connector = value_field(None)
-background_plugin.suppressed_pip = None
-assert pip_state.active
+host_updates = []
+native_session = object()
+background_plugin.system_host = value_field(object())
+background_plugin.pip_coordinator = Obj(getInstance=lambda: object())
+background_plugin.pip_session = value_field(native_session)
+background_plugin.host_active = value_field(native_session)
+background_plugin.host_release_session = Obj(invoke=lambda *args: host_updates.append(args))
+background_plugin.no_args = []
 background_plugin.manager.getActiveNotifications = lambda: []
+before_confirmation = len(publications)
 background_plugin.confirm_shared_visual(visual, service, 0)
-assert pip_state.active and visual.shared_verified is None
-assert publications[-1][1] == pip.MUSIC_NOTIFICATION_ID
-assert publications[-1][2].calls["setStyle"][0].calls["setMediaSession"] == ("native-video-token",)
+assert not host_updates and visual.shared_verified is None and len(publications) == before_confirmation
 background_plugin.update_visual_card(visual, True)
 posted = Obj(getId=lambda: pip.MUSIC_NOTIFICATION_ID, getNotification=lambda: Obj(
     extras=Obj(getParcelable=lambda _: "token")))
 background_plugin.manager.getActiveNotifications = lambda: [posted]
 background_plugin.confirm_shared_visual(visual, service, 0)
-assert visual.shared_verified is service
-assert not pip_state.active
+assert visual.shared_verified is service and len(host_updates) == 1
 background_plugin.after_music_destroy(Obj(thisObject=service))
-assert pip_state.active
-assert publications[-1][2].calls["setStyle"][0].calls["setMediaSession"] == ("native-video-token",)
+assert visual.shared_verified is None and len(host_updates) == 1
 background_plugin.service_start_requested = False
 background_plugin.application = Obj(startService=lambda _: None, getApplicationInfo=lambda: target_api)
 background_plugin.music_service = object()
@@ -5850,12 +6074,25 @@ background_plugin.intent = lambda *args: Obj(setAction=lambda name: name)
 background_plugin.visual_service_action = "video-card"
 startup_errors = []
 background_plugin.log = startup_errors.append
-visual.native_publication = None
 background_plugin.update_visual_card(visual, True)
 assert len(startup_errors) == 1 and "MusicPlayerService did not start" in startup_errors[0]
-assert not background_plugin.service_start_requested and pip_state.active
-assert publications[-1][2].calls["setStyle"][0].calls["setMediaSession"] == ("native-video-token",)
+assert not background_plugin.service_start_requested and len(host_updates) == 1
 background_plugin.music_service_instance = Obj(get=lambda: service)
+
+shared_publish = background_plugin.publish_shared_visual
+command_results = []
+background_plugin.java_integer = int
+background_plugin.weak = lambda obj: Obj(get=lambda: obj)
+background_plugin.publish_shared_visual = lambda *_: False
+command = Obj(thisObject=service, args=[None], setResult=command_results.append)
+background_plugin.before_music_command(command)
+background_plugin.before_music_notification(command)
+assert not command_results
+background_plugin.publish_shared_visual = lambda *_: True
+background_plugin.before_music_command(command)
+background_plugin.before_music_notification(command)
+assert command_results == [2, None]
+background_plugin.publish_shared_visual = shared_publish
 
 audio_selection = Obj(isMusic=lambda: True)
 background_plugin.media.getPlayingMessageObject = lambda: audio_selection
@@ -5930,7 +6167,7 @@ window = Obj(clearFlags=lambda flags: handoff_events.append(("clear-screen-on", 
 parent = Obj(getWindow=lambda: window, isInPictureInPictureMode=lambda: False)
 message = Obj(isVideo=lambda: True, getDocument=lambda: object(), currentAccount=0,
               getDialogId=lambda: 3, getId=lambda: 7)
-pip_playback = Obj(playing=True, pip_closed=False)
+pip_playback = Obj(playing=True)
 engine = Obj(getPlaybackState=lambda: 3, getPlayWhenReady=lambda: pip_playback.playing)
 player = Obj(
     player=engine, setTextureView=lambda value: handoff_events.append(("texture", value)),
@@ -5970,7 +6207,7 @@ background_plugin.application = Obj(
 )
 background_plugin.music_service_instance = None
 background_plugin.weak = lambda current: Obj(get=lambda: current)
-background_plugin.source = value_field(None)
+background_plugin.pip_session = value_field(None)
 background_plugin.update_background_item = lambda current: handoff_events.append(
     ("item", background_plugin.background_armed(current)))
 background_plugin.on_background_handoff = lambda _: handoff_events.append("transfer-timer")
@@ -6013,29 +6250,6 @@ background_plugin.style_background_item(Obj(setColors=lambda *args: styles.appen
 assert styles == [(pip.BACKGROUND_AUDIO_BLUE, pip.BACKGROUND_AUDIO_BLUE), True]
 handoff_events.clear()
 
-params_state = Obj(result=None, auto=True)
-builder = Obj()
-builder.setActions = lambda actions: builder
-builder.setAutoEnterEnabled = lambda enable: setattr(params_state, "auto", enable) or builder
-builder.build = lambda: "manual-pip-params"
-source = Obj(delegate=viewer, params=Obj(build=lambda: builder), getPlayer=lambda: engine)
-background_plugin.sdk = 35
-background_plugin.viewer_type = Obj(isInstance=lambda target: target is viewer)
-background_plugin.remote_actions = value_field("actions")
-background_plugin.pip_action_stack = [(False, None)]
-background_plugin.after_pip_params(Obj(thisObject=source,
-                                       setResult=lambda result: setattr(params_state, "result", result)))
-assert not params_state.auto and params_state.result == "manual-pip-params"
-
-background_plugin.handler_activity = value_field(parent)
-background_plugin.handler_internal = Obj(getBoolean=lambda _: pip_playback.pip_closed)
-background_plugin.launch = Obj(isInstance=lambda _: True)
-parent.getPipController = lambda: object()
-background_plugin.maximum = value_field(source)
-handled = []
-background_plugin.before_native_enter(Obj(thisObject=object(), setResult=handled.append))
-assert handled == [None]
-
 pip_globals = pip.SystemVideoPip.start_background.__globals__
 real_background_type = pip_globals["BackgroundAudio"]
 playback_message = Obj(isMusic=lambda: True, isVideo=lambda: False)
@@ -6044,8 +6258,7 @@ pip_globals["BackgroundAudio"] = lambda _, viewer, message, player, original: Ob
     title="当前视频", artist="聊天名字", open_action="test.open-background-video.active",
 )
 try:
-    background_plugin.before_leave(Obj(thisObject=viewer, setResult=handled.append))
-    assert handled == [None, None]
+    background_plugin.before_activity_leave(Obj(thisObject=parent))
     assert viewer.video is None and background_plugin.current_background().player is player
     assert native_media.message is playback_message and native_media.message.isMusic() and not native_media.message.isVideo()
     assert message.isVideo()
@@ -6094,24 +6307,6 @@ try:
     viewer.video = player
     background_plugin.sync_background_choice(viewer)
     assert background_plugin.background_armed(viewer)
-    background_plugin.before_viewer_pause(Obj(thisObject=viewer))
-    pip_playback.playing = False
-    pip_playback.pip_closed = True
-    handoff_events.clear()
-    background_plugin.before_activity_stop(Obj(thisObject=object()))
-    assert "pause" in handoff_events and "play" not in handoff_events
-    assert viewer.video is None and background_plugin.current_background().player is player
-    assert background_plugin.detached_background_viewer.get() is viewer
-    background_plugin.transfers = []
-    background_plugin.viewer_window_hidden = Obj(setBoolean=lambda _, hidden: handoff_events.append(hidden))
-    transfer = Obj(thisObject=viewer, args=[None], setResult=handled.append)
-    background_plugin.before_transfer(transfer)
-    background_plugin.after_transfer(transfer)
-    assert handled[-1] is None and handoff_events[-1] is False
-    assert background_plugin.current_background().player is player
-    background_plugin.before_background_cleanup(Obj(args=[True, True, False, True]))
-    native_media.video = native_media.message = None
-    viewer.video = player
     pip_playback.playing = False
     background_plugin.sync_background_choice(viewer)
     background_plugin.remember_background_playback(Obj(thisObject=viewer))
@@ -6125,10 +6320,10 @@ try:
     viewer.video = player
     pip_playback.playing = True
     handoff_events.clear()
-    background_plugin.before_activity_stop(Obj(thisObject=object()))
+    background_plugin.before_activity_leave(Obj(thisObject=parent))
     assert not handoff_events
     background_plugin.sync_background_choice(viewer)
-    background_plugin.before_activity_stop(Obj(thisObject=object()))
+    background_plugin.before_activity_leave(Obj(thisObject=parent))
     assert "play" in handoff_events and "pause" not in handoff_events
     assert background_plugin.current_background().player is player
     changes = []
@@ -6243,12 +6438,6 @@ try:
 finally:
     pip_globals["BackgroundAudio"] = real_background_type
 
-viewer.video = player
-background_plugin.card = Obj(source=Obj(delegate=viewer, getPlayer=lambda: engine))
-background_plugin.eligible = lambda _: True
-kept = []
-background_plugin.retain_paused_card(Obj(thisObject=viewer, getResult=lambda: False, setResult=kept.append))
-assert kept == [True]
 print("Passed background audio, viewer and PiP handoffs, and native in-app playback bar scope")
 
 autoplay = pip.SystemVideoPip()
@@ -6310,6 +6499,49 @@ assert saved_modes == [True, False] and saved_looping == [False, True]
 
 suite_module = load("nagramxf_media_suite")
 assert suite_module.__name__ == "NagramXF Enhancements"
+
+
+def fake_java_method(name, arity):
+    return Obj(getName=lambda: name, getParameterTypes=lambda: (None,) * arity, setAccessible=lambda _: None)
+
+
+def fake_java_owner(*signatures):
+    class Owner:
+        def getDeclaredMethods(self):
+            return [fake_java_method(*signature) for signature in signatures]
+
+        def getDeclaredField(self, _):
+            return Obj(setAccessible=lambda _: None, getType=lambda: counter_owner)
+
+    return Owner()
+
+
+counter_owner = fake_java_owner(("onDraw", 1))
+fast_video_owner = fake_java_owner(("setImageIndex", 4), ("didReceivedNotification", 3))
+fast_media_owner = fake_java_owner(("loadMedia", 12), ("processLoadedMedia", 13))
+fast_types = {
+    "org.telegram.ui.PhotoViewer": Obj(getClass=lambda: fast_video_owner),
+    "org.telegram.messenger.MediaDataController": Obj(getClass=lambda: fast_media_owner),
+    "org.telegram.messenger.NotificationCenter": Obj(mediaCountDidLoad=1, mediaDidLoad=2),
+    "android.util.Log": Obj(i=lambda *_: None),
+}
+for module in (load("tgfastviewer_nagramxf"), suite_module):
+    fast_namespace = module.FastViewerPlugin.on_plugin_load.__globals__
+    saved_jclass, saved_jarray = fast_namespace["jclass"], fast_namespace["jarray"]
+    fast_namespace["jclass"] = lambda name: fast_types.get(name, Obj(getClass=object))
+    fast_namespace["jarray"] = lambda _: list
+    installed, removed = [], []
+    fast = object.__new__(module.FastViewerPlugin)
+    fast.hook_method = lambda target, **_: (installed.append(target.getName()), installed[-1])[1]
+    fast.unhook_method = removed.append
+    try:
+        fast.on_plugin_load()
+        assert installed == fast.hooks == ["loadMedia", "onDraw", "didReceivedNotification", "setImageIndex"]
+        fast.on_plugin_unload()
+        assert removed == installed and not fast.enabled
+    finally:
+        fast_namespace["jclass"], fast_namespace["jarray"] = saved_jclass, saved_jarray
+print("Passed standalone and merged fast-viewer hook initialization")
 
 
 class TimerPopupWindow(TimerWidget):
@@ -6440,7 +6672,7 @@ library_prefetch.looper = Obj(myLooper=lambda: "main")
 library_prefetch.ui_thread = "main"
 library_prefetch.media_types = tuple(range(6))
 library_prefetch.photo_types = (0, 6, 7)
-library_prefetch.request_failed = False
+library_prefetch.retry_after = 0
 for field_name in ("pages", "data", "selected", "searching", "search_was", "loading",
                    "fast_scroll_loading", "changing_columns", "pending_jump", "parent",
                    "dialog", "merge_dialog", "topic"):
@@ -6484,6 +6716,32 @@ media_data.loading = False
 media_data.endReached[1] = True
 library_prefetch.after_scroll_check(scroll_check)
 assert not media_data.loading and len(requests) == 2
+
+prefetch_namespace = library_prefetch.after_scroll_check.__globals__
+original_prefetch_clock = prefetch_namespace["monotonic"]
+clock_time = [100]
+prefetch_namespace["monotonic"] = lambda: clock_time[0]
+
+
+def fail_prefetch(*_):
+    requests.append("failed")
+    raise RuntimeError("temporary load failure")
+
+
+media_data.endReached[1] = False
+native_media_controller.loadMedia = fail_prefetch
+try:
+    library_prefetch.after_scroll_check(scroll_check)
+    assert requests[-1] == "failed" and not media_data.loading
+    native_media_controller.loadMedia = lambda *args: requests.append(args)
+    library_prefetch.after_scroll_check(scroll_check)
+    assert len(requests) == 3 and not media_data.loading
+    clock_time[0] += library_prefetch.RETRY_DELAY
+    library_prefetch.after_scroll_check(scroll_check)
+    assert len(requests) == 4 and requests[-1][:3] == (-200, 50, 654)
+    assert media_data.loading and library_prefetch.retry_after == 0
+finally:
+    prefetch_namespace["monotonic"] = original_prefetch_clock
 
 
 mode_suite = suite_module.NagramXFMediaSuite()
@@ -6535,6 +6793,21 @@ for original, native, label, rounded in ((48000, "48K", "4.8W", 48000),
     out = [original]
     format_counts.after_format(Obj(args=[original, out], getResult=lambda: native, setResult=results.append))
     assert results == ([] if label is None else [label]) and out == [rounded]
+native_video_pause = object.__new__(suite_module.NativeVideoPause)
+pause_setting = Obj(on=False)
+native_video_pause.setting = Obj(Bool=lambda: pause_setting.on)
+video = Obj(getVideoPlayer=lambda: object())
+stop_results = []
+native_video_pause.keep_video_playing(Obj(thisObject=video, setResult=stop_results.append))
+assert stop_results == [None]
+stop_results.clear()
+pause_setting.on = True
+native_video_pause.keep_video_playing(Obj(thisObject=video, setResult=stop_results.append))
+pause_setting.on = False
+native_video_pause.keep_video_playing(Obj(thisObject=Obj(getVideoPlayer=lambda: None),
+                                        setResult=stop_results.append))
+assert not stop_results
+
 suite = suite_module.NagramXFMediaSuite()
 assert {feature: keys for feature, keys in suite_module.FEATURES}[suite_module.FastViewerPlugin] == ("fast_viewer",)
 assert {feature: keys for feature, keys in suite_module.FEATURES}[suite_module.AyuFilterDisplayFix] == ("filter_display",)
@@ -6908,10 +7181,10 @@ finally:
 print("Passed native locale detection and in-plugin English and Chinese switching")
 
 glass = object.__new__(suite_module.MainTabsGlass)
-glass.fragments, glass.margin, glass.dp, glass.tabs_type, glass.render_node = [], 16, round, object(), None
+glass.fragments, glass.margin, glass.dp, glass.tabs_type = [], 16, round, object()
 glass.weak = lambda fragment: Obj(get=lambda: fragment)
 glass_events = []
-glass.style_background = lambda drawable, height, enabled, provider: glass_events.append((drawable, height, enabled))
+glass.style_background = lambda drawable, height: glass_events.append((drawable, height))
 glass.dialogs_type = Obj(isInstance=lambda _: False)
 
 
@@ -6931,51 +7204,20 @@ glass_fragment = Obj(getCurrentVisibleFragment=lambda: None, getFragmentView=lam
 glass.style_tabs(glass_fragment)
 assert (glass_tabs.params.height, glass_bar.params.height, glass_search.params.height) == (80, 80, 48)
 assert glass_search.params.width == 48 and search_padding[-1] == 12
-assert glass_events == [("tabs", 48, True), ("search", 48, True)]
+assert glass_events == [("tabs", 48), ("search", 48)]
 glass.style_tabs(glass_fragment, enabled=False)
 assert (glass_tabs.params.height, glass_bar.params.height, glass_search.params.height) == (88, 88, 56)
 assert glass_search.params.width == 56 and search_padding[-1] == 14
-assert glass_events[-2:] == [("tabs", 56, False), ("search", 56, False)]
+assert glass_events[-2:] == [("tabs", 56), ("search", 56)]
 render_events = []
-glass.enabled_effects = []
 glass.style_background = suite_module.MainTabsGlass.style_background.__get__(glass)
-glass.render_node = glass.blurred_drawable = Obj(getClass=lambda: Obj(isInstance=lambda _: True))
-glass.effect = Obj(get=lambda node: node.effect, set=lambda node, effect: setattr(node, "effect", effect))
-glass.fill = Obj(get=lambda _: Obj(setRenderEffect=lambda _: render_events.append("clear")))
-glass.glass_tint = Obj(getInt=lambda node: node.color, setInt=lambda node, color: setattr(node, "color", color))
-glass.glass_provider = Obj(get=lambda node: node.provider)
-glass.chat_glass = Obj(bottomPanelChatActivity=lambda _: "input glass")
-
-
-def glass_drawable(effect):
-    node = Obj(effect=effect, color=0xD9ABACAD, provider="tabs glass")
-    node.setLiquidGlassEffectAllowed = lambda: setattr(node, "effect", "created")
-    node.updateColors = lambda: setattr(node, "color", 0xD9ABACAD)
-    node.setColorProvider = lambda provider: (setattr(node, "provider", provider), node.updateColors())
-    node.setRadius = lambda radius: render_events.append(("radius", radius))
-    node.invalidateDisplayList = lambda: render_events.append("rerecord")
-    node.invalidateSelf = lambda: render_events.append("redraw")
-    return node
-
-
-plain_node, native_node = glass_drawable(None), glass_drawable("native")
-for node in (plain_node, native_node):
-    glass.style_background(node, 48, True)
-    assert node.provider == "input glass"
-    assert node.color & 0xFFFFFFFF == 0x9EABACAD
-    render_count = len(render_events)
-    assert not glass.style_background(node, 48, True) and len(render_events) == render_count
-    node.updateColors()
-    glass.after_glass_colors(Obj(thisObject=node))
-    assert node.color & 0xFFFFFFFF == 0x9EABACAD
-assert plain_node.effect == "created" and native_node.effect == "native"
-assert -2**31 <= plain_node.color < 0 and -2**31 <= native_node.color < 0
-for node in (plain_node, native_node):
-    glass.style_background(node, 56, False)
-    assert node.provider == "tabs glass"
-    assert node.color == 0xD9ABACAD
-assert plain_node.effect is None and native_node.effect == "native"
-assert render_events.count("clear") == 1 and render_events.count("rerecord") == 4
+native_background = Obj(setRadius=lambda radius: render_events.append(radius),
+                        invalidateSelf=lambda: render_events.append("redraw"))
+glass.blurred_drawable = Obj(getClass=lambda: Obj(isInstance=lambda drawable: drawable is native_background))
+glass.style_background(object(), 48)
+glass.style_background(native_background, 48)
+glass.style_background(native_background, 56)
+assert render_events == [24, "redraw", 28, "redraw"]
 print("Passed native glass bar sizing, search sizing and restoration")
 
 host_settings, app_settings = {}, {}

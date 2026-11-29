@@ -12,7 +12,7 @@ A plugin for faster media browsing, better AyuGram filter integration, and more 
 2. Use the attached `.plugin` file or download a compatible release. Tap **+** in the Plugins screen, and import the file. Enable **NagramXF Enhancements**.
 3. If you already use the suite, choose **Update** when importing to keep your settings. Disable overlapping standalone plugins if you see duplicate controls.
 
-v1.8.1 requires **NagramXF 13.2.2 or newer** with the plugin engine. APK interface checks use **13.2.2.1253** (`2e129a7`, `arm64-v8a`). The v1.7.1 release is available for older clients. [NagramXF build source](https://github.com/Keeperorowner/NagramXF/commit/2e129a7) · [v1.7.1 release](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)
+v1.8.19 requires **NagramXF 13.2.2 or newer** with the plugin engine. APK interface checks use **13.2.2.1253** (`2e129a7`, `arm64-v8a`). The v1.7.1 release is available for older clients. [NagramXF build source](https://github.com/Keeperorowner/NagramXF/commit/2e129a7) · [v1.7.1 release](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)
 
 ## Features
 
@@ -27,7 +27,7 @@ Settings are grouped by feature. English and Simplified Chinese share one packag
 
 ## Changes since the last public release
 
-Compared with v1.7.1, v1.8.1 updates NagramXF and tablet compatibility, media preloading, and player menus. It adds optional three-line filenames and separate settings for bookmarks, chat-folder return, cache checks, and shared media preloading. Chat bookmarks now match the size of the native Forward button, including grouped files. [Changelog](docs/changelog.md)
+v1.8.19 fixes picture-in-picture control timing, the expand crop on landscape tablets, and chat position after a PiP round trip. It also restores adjacent-media preloading and recovers shared-media preloading after temporary errors. [Changelog](docs/changelog.md#v1819)
 
 ## Troubleshooting
 
