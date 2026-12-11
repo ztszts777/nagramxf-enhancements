@@ -1538,7 +1538,7 @@ class VideoSeekbarGestureInsets(MediaCapsule, BasePlugin):
                              after=self.after_viewer_closed),
             self.hook_method(method(viewer, "onHideView", 0),
                              before=lambda param: self.leave_viewer(param.thisObject)),
-            self.hook_method(method(viewer, "switchToPip", 1),
+            self.hook_method(method(viewer, "switchToPip", 0),
                              before=lambda param: self.leave_adjustments(param.thisObject)),
             self.hook_method(method(viewer, "preparePlayer", 7),
                              after=self.after_prepare_video),

@@ -4,7 +4,7 @@ title: NagramXF 增强
 hero:
   name: NagramXF
   text: 增强
-  tagline: 更快浏览聊天媒体，自定义照片、视频和音乐播放器。
+  tagline: 更快浏览聊天媒体，自定义播放器，修复话题通知。
   actions:
     - theme: brand
       text: 下载公开版
@@ -31,4 +31,4 @@ features:
     linkText: 收藏与聊天功能
 ---
 
-v1.8.19 需要带插件引擎的 NagramXF 13.2.2 或更新版本。[查看适配版本和安装步骤](/zh-cn/installation)。
+v1.9.1 需要带插件引擎的 NagramXF 13.4.4 或更新版本。[查看适配版本和安装步骤](/zh-cn/installation)。

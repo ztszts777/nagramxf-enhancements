@@ -4,7 +4,7 @@ title: NagramXF Enhancements
 hero:
   name: NagramXF
   text: Enhancements
-  tagline: Browse chats faster and fine-tune the photo, video, and music players in NagramXF.
+  tagline: Browse media faster, fine-tune playback, and fix forum topic notifications.
   actions:
     - theme: brand
       text: Public downloads
@@ -31,4 +31,4 @@ features:
     linkText: Bookmarks and chat features
 ---
 
-v1.8.19 requires NagramXF 13.2.2 or newer with the plugin engine. [See supported versions and installation](/installation).
+v1.9.1 requires NagramXF 13.4.4 or newer with the plugin engine. [See supported versions and installation](/installation).

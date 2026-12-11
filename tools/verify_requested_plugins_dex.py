@@ -1,8 +1,7 @@
+from argparse import ArgumentParser
 from pathlib import Path
 import subprocess
 
-base = Path("build/nagram-reference")
-dump = Path("build/android-sdk/build-tools/36.0.0/dexdump.exe").resolve()
 tl = "Lorg/telegram/tgnet/TLRPC$"
 ui = "Lorg/telegram/ui/"
 msg = "Lorg/telegram/messenger/"
@@ -112,7 +111,7 @@ expected = {
              ("aspectRatioFrameLayout", "Lorg/telegram/ui/AspectRatioFrameLayout;"),
              ("getCurrentMessageObject", f"(){msg_obj}"),
              ("preparePlayer", f"({array_list}Landroid/net/Uri;ZZ{msg}MediaController$SavedFilterState;ZJ)V"),
-             ("updatePlayerState", "(ZI)V"), ("switchToPip", "(Z)V"),
+             ("updatePlayerState", "(ZI)V"), ("switchToPip", "()V"),
              ("createVideoControlsInterface", "()V"), ("pipItem", subitem), ("playerLooping", "Z"),
              ("centerImage", receiver), ("getCurrentIndex", "()I"),
              ("getVideoTextureView", "()Landroid/view/TextureView;"),
@@ -506,7 +505,7 @@ expected[msg + "NotificationsController;"] = {
 expected[msg + "MediaController;"].update({
     ("injectVideoPlayer", f"({player}{msg_obj})V"), ("cleanupPlayer", "(ZZ)V"), ("cleanupPlayer", "(ZZZZ)V"),
     ("setCurrentVideoVisible", "(Z)V"),
-    ("setTextureView", "(Landroid/view/TextureView;Lorg/telegram/ui/AspectRatioFrameLayout;Landroid/widget/FrameLayout;ZLjava/lang/Runnable;)V"),
+    ("setTextureView", "(Landroid/view/TextureView;Lorg/telegram/ui/AspectRatioFrameLayout;Landroid/widget/FrameLayout;Z)V"),
     ("updateVideoState", f"({msg_obj}[IZZI)V"), ("seekToProgressMs", f"({msg_obj}J)Z"),
     ("playMessage", f"({msg_obj}Z)Z"),
 })
@@ -543,7 +542,7 @@ expected[viewer].update({
     ("parentFragment", ui + "ActionBar/BaseFragment;"),
     ("addPhoto", f"({msg_obj}I)V"),
     ("openPhoto", f"({msg_obj}{tl}FileLocation;{msg}ImageLocation;{msg}ImageLocation;"
-                  f"{array_list}{array_list}{array_list}I{ui}PhotoViewer$PhotoViewerProvider;"
+                  f"{array_list}{array_list}Ljava/util/List;I{ui}PhotoViewer$PhotoViewerProvider;"
                   f"{chat}JJJZ{ui}PhotoViewer$PageBlocksAdapter;Ljava/lang/Integer;)Z"),
     ("onPhotoShow", f"({msg_obj}{tl}FileLocation;{msg}ImageLocation;{msg}ImageLocation;"
                     f"{array_list}{array_list}Ljava/util/List;I{ui}PhotoViewer$PlaceProviderObject;)V"),
@@ -842,9 +841,59 @@ expected[system_host] = {
 }
 
 
-def verify(flavor, members_by_class):
+notifications = msg + "NotificationsController;"
+prefs = "Landroid/content/SharedPreferences;"
+popup = ui + "PopupNotificationActivity;"
+expected[msg + "DispatchQueue2;"] = {
+    ("postRunnable", "(Ljava/lang/Runnable;)Z"),
+    ("getHandlerSync", "()Landroid/os/Handler;"),
+}
+expected.setdefault("Lorg/telegram/tgnet/ConnectionsManager;", set()).update({
+    ("getInstance", "(I)Lorg/telegram/tgnet/ConnectionsManager;"),
+    ("getCurrentTime", "()I"),
+})
+expected[notifications] = {
+    ("notificationsQueue", msg + "DispatchQueue2;"),
+    ("delayedPushMessages", array_list),
+    ("notificationDelayRunnable", "Ljava/lang/Runnable;"),
+    ("lastOnlineFromOtherDevice", "I"),
+    ("processNewMessages", f"({array_list}ZZLjava/util/concurrent/CountDownLatch;)V"),
+    ("scheduleNotificationDelay", "(Z)V"),
+    ("addToPopupMessages", f"({array_list}{msg_obj}JZ{prefs})I"),
+    ("getSharedPrefKey", "(JJ)Ljava/lang/String;"),
+    ("getSharedPrefKey", "(JJZ)Ljava/lang/String;"),
+    ("getPushTopicId", f"({msg_obj})J"),
+    ("deleteNotificationChannel", "(JJ)V"),
+}
+expected[msg + "MessagesController;"].update({
+    ("getNotificationsSettings", f"(I){prefs}"),
+    ("isForum", f"({msg_obj})Z"),
+})
+expected[popup] = {
+    ("popupContainer", "Landroid/widget/RelativeLayout;"),
+    ("currentMessageObject", msg_obj),
+    ("openCurrentMessage", "()V"),
+    ("onFinish", "()V"),
+    ("onCreate", "(Landroid/os/Bundle;)V"),
+    ("onNewIntent", "(Landroid/content/Intent;)V"),
+    ("onResume", "()V"),
+    ("onConfigurationChanged", "(Landroid/content/res/Configuration;)V"),
+}
+expected.setdefault(ui + "Components/AlertsCreator;", set()).add((
+    "createPrioritySelectDialog",
+    f"(Landroid/app/Activity;JJILjava/lang/Runnable;{theme_provider})Landroid/app/Dialog;",
+))
+expected[alert].add(("customView", view))
+expected[ui + "Cells/RadioColorCell;"] = {("setChecked", "(ZZ)V")}
+
+
+def verify(dump, flavor, members_by_class):
+
     found = {}
-    for dex in flavor.glob("classes*.dex"):
+    dex_files = sorted(flavor.glob("classes*.dex"))
+    if not dex_files:
+        raise ValueError(f"No DEX files in {flavor}")
+    for dex in dex_files:
         with subprocess.Popen([str(dump), str(dex)], stdout=subprocess.PIPE) as process:
             current = None
             name = None
@@ -870,5 +919,10 @@ def verify(flavor, members_by_class):
     print(f"{flavor.name}: verified {len(members_by_class)} classes and {sum(map(len, members_by_class.values()))} members")
 
 
-flavor = next(path for path in base.glob("NagramXF-v13.2.2*plugin-arm64*") if path.is_dir())
-verify(flavor, expected)
+
+if __name__ == "__main__":
+    cli = ArgumentParser(description="Verify plugin interfaces against extracted NagramXF DEX files")
+    cli.add_argument("dexdump", type=Path)
+    cli.add_argument("dex_directory", type=Path)
+    args = cli.parse_args()
+    verify(args.dexdump.resolve(), args.dex_directory, expected)

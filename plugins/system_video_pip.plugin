@@ -301,7 +301,7 @@ class SystemVideoPip(BasePlugin):
         video_type = jclass("org.telegram.ui.Components.VideoPlayer").getClass()
         self.bind(video_type, "onRenderedFirstFrame", 0, after=self.after_cover_frame)
         self.bind(video_type, "seekTo", 2, before=self.before_resume_seek)
-        self.bind(self.viewer_type, "switchToPip", 1, before=self.before_switch_to_pip)
+        self.bind(self.viewer_type, "switchToPip", 0, before=self.before_switch_to_pip)
         self.bind(self.viewer_type, "onUserLeaveHint", 0, before=self.before_leave)
         self.bind(self.viewer_type, "onPause", 0, before=self.before_viewer_pause)
         self.bind(self.viewer_type, "onResume", 0, before=self.before_viewer_resume, after=self.after_viewer_resume)
@@ -472,7 +472,7 @@ class SystemVideoPip(BasePlugin):
             self.hooks.append(self.hook_method(cleanup, before=self.before_background_cleanup))
             self.deoptimize_background_call(cleanup)
         self.bind(controller, "setCurrentVideoVisible", 1, before=self.before_background_video_attachment)
-        self.bind(controller, "setTextureView", 5, before=self.before_background_video_attachment)
+        self.bind(controller, "setTextureView", 4, before=self.before_background_video_attachment)
         self.bind(video_player, "onSurfaceDestroyed", 1, before=self.before_background_surface_destroyed)
         self.loop_item = field(self.viewer_type, "loopItem")
         self.bind(controller, "updateVideoState", 5, before=self.before_background_player_state,

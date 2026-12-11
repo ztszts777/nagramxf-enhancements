@@ -2,6 +2,16 @@
 
 This page summarizes major changes. The [full development history](/zh-cn/changelog) includes intermediate versions. Downloadable packages and individual release notes are listed on [GitHub Releases](https://github.com/ztszts777/nagramxf-enhancements/releases).
 
+## v1.9.1 · Forum notifications and NagramXF 13.4.4 {#v191}
+
+Changes since the previous public release, v1.8.19.
+
+- Merge per-topic pop-ups, priority overrides, and message navigation into **Notifications → Forum topic notifications**. The pop-ups use rounded cards with a translucent backdrop.
+- Refresh Android notifications for newly accepted forum messages even when the group already has unread messages. Sound, vibration, and banners follow the existing notification settings.
+- Update viewer and playback hooks for NagramXF 13.4.4. This restores viewer controls, the sleep timer, Android picture-in-picture, background video audio, and system media controls on build 1257.
+
+Requires NagramXF 13.4.4 or newer with the plugin engine. Automated regression tests and APK interface checks passed for build 1257 (`d13c0a3`, arm64). Live incoming-message delivery is pending verification. [NagramXF 13.4.4](https://github.com/Keeperorowner/NagramXF/releases/tag/1257)
+
 ## v1.8.19 · Picture-in-picture and media loading {#v1819}
 
 Changes since v1.8.1.

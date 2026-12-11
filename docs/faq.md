@@ -2,11 +2,15 @@
 
 ## Why is the Plugins menu missing? {#plugins-menu}
 
-Make sure you are using a NagramXF build with the plugin engine. v1.8.19 requires NagramXF 13.2.2 or newer. The [installation guide](/installation) lists the tested build and the older release.
+Make sure you are using a NagramXF build with the plugin engine. v1.9.1 requires NagramXF 13.4.4 or newer. The [installation guide](/installation) lists the tested build and the older release.
 
 ## Why do I see duplicate controls? {#duplicate-controls}
 
 Check the list of enabled plugins for older standalone versions with the same feature. Disable the overlapping plugin and reopen the player.
+
+## Why does a forum pop-up have no sound? {#forum-pop-up-sound}
+
+First check NagramXF’s Android notification settings and Do Not Disturb. The in-app pop-up, notification sound, and vibration have separate controls. For one topic, also check its custom notification settings.
 
 ## Why is a message missing in the media viewer? {#filters}
 

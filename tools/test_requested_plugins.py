@@ -13,7 +13,7 @@ for name, attrs in {
                       "OnClickListener": lambda fn: fn, "OnLongClickListener": lambda fn: fn, "R": lambda fn: fn},
     "base_plugin": {"BasePlugin": object, "HookFilter": Obj(ArgumentEqual=lambda *args: args)},
     "client_utils": {"RequestCallback": object},
-    "java": {"jarray": None, "jbyte": int, "jclass": None, "dynamic_proxy": None, "jfloat": float, "jint": int,
+    "java": {"jarray": None, "jbyte": int, "jclass": None, "dynamic_proxy": None, "jfloat": float, "jint": int, "jlong": int,
              "cast": lambda type_, value: value},
 }.items():
     sys.modules[name] = ModuleType(name)
@@ -6811,6 +6811,8 @@ assert not stop_results
 suite = suite_module.NagramXFMediaSuite()
 assert {feature: keys for feature, keys in suite_module.FEATURES}[suite_module.FastViewerPlugin] == ("fast_viewer",)
 assert {feature: keys for feature, keys in suite_module.FEATURES}[suite_module.AyuFilterDisplayFix] == ("filter_display",)
+assert {feature: keys for feature, keys in suite_module.FEATURES}[suite_module.ForumTopicPopups] == (
+    "forum_topic_notifications",)
 suite.get_setting = lambda key, default: key == "double_tap"
 suite.set_setting = lambda key, value: None
 suite.log = lambda value: None
@@ -6907,6 +6909,7 @@ def settings_heading_rows(rows):
 
 assert settings_heading_rows(rows) == [
     (True, None), (False, "聊天与列表"),
+    (True, None), (False, "通知"),
     (True, None), (False, "媒体浏览"),
     (True, None), (False, "照片与视频查看器"),
     (False, "界面与入口"), (False, "播放与缩放手势"), (False, "长按倍速预设"),
@@ -6920,7 +6923,9 @@ assert settings_heading_rows(rows) == [
 assert {row.key for row in rows if hasattr(row, "key") and row.key in suite_module.SWITCH_KEYS} == suite_module.SWITCH_KEYS
 assert rows[-3].subtext == "NagramXF Enhancements"
 assert video_settings["bookmarks"].text == "收藏增强" and video_settings["bookmarks"].default
-assert len(suite_module.SWITCH_KEYS) == 28
+assert video_settings["forum_topic_notifications"].text == "话题通知增强"
+assert video_settings["forum_topic_notifications"].default
+assert len(suite_module.SWITCH_KEYS) == 29
 for key in ("chat_folder_return", "cache_limit_check", "media_library_prefetch"):
     assert video_settings[key].default
 
@@ -7131,6 +7136,10 @@ try:
     english = language_suite.create_settings()
     assert english[0].key == "plugin_language" and english[2].text == "Chats and lists"
     english_headings = settings_heading_rows(english)
+    assert (False, "Notifications") in english_headings
+    forum_row = next(row for row in english if getattr(row, "key", "") == "forum_topic_notifications")
+    assert forum_row.text == "Forum topic notifications"
+    assert forum_row.subtext == "Fix per-topic pop-ups, priority, and message navigation"
     assert [divider for divider, _ in english_headings] == [divider for divider, _ in settings_heading_rows(rows)]
     assert [row.item.subtitle for row in english if hasattr(getattr(row, "item", None), "subtitle")] == [
         "Layout and shortcuts", "Playback and zoom gestures", "Fullscreen and rotation",

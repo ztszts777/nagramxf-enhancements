@@ -18,20 +18,20 @@ from functools import lru_cache
 import json
 import math
 import re
-from time import monotonic
+from time import monotonic, monotonic_ns
 from uuid import uuid4
 
 from android_utils import OnClickListener, OnLongClickListener, R, run_on_ui_thread
 from base_plugin import BasePlugin, HookFilter
 from client_utils import RequestCallback
-from java import cast, dynamic_proxy, jarray, jbyte, jclass, jfloat, jint
+from java import cast, dynamic_proxy, jarray, jbyte, jclass, jfloat, jint, jlong
 
 __id__ = "nagramxf_media_suite"
 __name__ = "NagramXF Enhancements"
-__description__ = "Media playback, filters and chat UI · 播放器、消息过滤与聊天界面"
+__description__ = "Media, chat and notifications · 媒体、聊天与通知"
 __author__ = "ztszts777"
-__version__ = "1.8.19"
-__app_version__ = ">=13.2.2"
+__version__ = "1.9.1"
+__app_version__ = ">=13.4.4"
 
 LANGUAGE_AUTO, LANGUAGE_CHINESE, LANGUAGE_ENGLISH = range(3)
 plugin_language = "zh"
@@ -220,6 +220,9 @@ def settings_groups():
             ("main_tabs_glass", "聊天列表玻璃底栏", "聊天列表底部的标签和搜索"),
             ("chat_folder_return", "返回原聊天文件夹", "退出聊天时恢复进入前所在的文件夹"),
             ("cache_limit_check", "缓存上限检查", "到达检查条件时启动 NagramXF 原生缓存清理"),
+        )),)),
+        ("通知", ((None, (
+            ("forum_topic_notifications", "话题通知增强", "修复话题弹出通知、优先级和消息跳转"),
         )),)),
         ("媒体浏览", ((None, (
             ("fast_viewer", "相邻媒体预加载", "打开媒体时预载前后内容，保持相册完整"),
@@ -566,7 +569,7 @@ class NativeVideoPause(PluginFeature):
 
     def keep_video_playing(self, param):
         if not self.setting.Bool() and param.thisObject.getVideoPlayer() is not None:
-            # PhotoViewer.onStop only pauses the current player. onPause already honors the switch.
+            # onPause honors the switch. Preserve playback and audio focus across onStop as well.
             param.setResult(None)
 
     def on_plugin_unload(self):
@@ -580,6 +583,7 @@ FEATURES = (
     (MediaLibraryPrefetch, ("media_library_prefetch",)),
     (FastViewerPlugin, ("fast_viewer",)),
     (AyuFilterDisplayFix, ("filter_display",)),
+    (ForumTopicPopups, ("forum_topic_notifications",)),
     (MainTabsGlass, ("main_tabs_glass",)),
     (ChatFolderReturn, ("chat_folder_return",)),
     (TenThousandCounts, ()),
@@ -1025,6 +1029,7 @@ parts = [
     component("tgfastviewer_nagramxf.plugin", {"declared_method"}),
     component("ayufilter_display_fix.plugin", {"field", "method"}),
     component("chat_attachments.py"),
+    component("forum_topic_popups.py"),
     wrapper.strip(),
 ]
 license_text = (plugins / "COPYING").read_text(encoding="utf-8").splitlines()

@@ -142,7 +142,7 @@ class MediaSleepTimer(BasePlugin):
         self.bind(viewer, "setParentActivity", 3, after=self.after_viewer_setup)
         for name, arity in (("closePhoto", 2), ("onPause", 0), ("onHideView", 0),
                             ("onUserLeaveHint", 0),
-                            ("switchToPip", 1),
+                            ("switchToPip", 0),
                             ("destroyPhotoViewer", 0)):
             self.bind(viewer, name, arity, before=lambda param: self.dismiss_timer_ui(param.thisObject))
         launch = jclass("org.telegram.ui.LaunchActivity").getClass()

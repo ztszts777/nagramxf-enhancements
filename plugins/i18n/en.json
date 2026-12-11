@@ -1,4 +1,7 @@
 {
+    "通知": "Notifications",
+    "话题通知增强": "Forum topic notifications",
+    "修复话题弹出通知、优先级和消息跳转": "Fix per-topic pop-ups, priority, and message navigation",
   "项目链接": "Project links",
   "项目仓库": "Repository",
   "使用文档": "Documentation",

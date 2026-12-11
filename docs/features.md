@@ -1,6 +1,15 @@
 # Features
 
-This inventory describes v1.8.19. Switches are in **NagramXF Enhancements** settings. Player-menu options and automatic behavior are listed here as well.
+This inventory describes v1.9.1. Switches are in **NagramXF Enhancements** settings. Player-menu options and automatic behavior are listed here as well.
+
+## Forum topic notifications {#forum-notifications}
+
+**Notifications → Forum topic notifications** is on by default.
+
+- Pop-ups follow each forum topic’s custom setting. A topic with no override inherits the native defaults.
+- Notification priority is stored for the selected topic. Tapping a pop-up opens its topic and locates the message when available.
+- New forum messages refresh Android notifications even if the forum is already unread.
+- Pop-up cards use rounded corners and a dimmed backdrop. Android still controls notification sounds and vibration.
 
 ## Media browsing {#media-browsing}
 

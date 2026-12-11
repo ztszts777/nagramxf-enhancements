@@ -2,7 +2,8 @@
 
 ## 版本要求 {#requirements}
 
-- v1.8.19 需要带插件引擎的 **NagramXF 13.2.2 或更新版本**。APK 接口使用 **13.2.2.1253**（`2e129a7`，`arm64-v8a`）核验。[NagramXF 构建源码](https://github.com/Keeperorowner/NagramXF/commit/2e129a7)
+- v1.9.1 需要带插件引擎的 **NagramXF 13.4.4 或更新版本**。APK 接口核验使用 **13.4.4.1257**（`d13c0a3`，arm64）。[NagramXF 13.4.4](https://github.com/Keeperorowner/NagramXF/releases/tag/1257)
+- NagramXF 13.2.2 用户可继续使用 [v1.8.19](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.8.19)。
 - NagramXF 12.10.1 用户可继续用 [v1.7.1 公开版](https://github.com/ztszts777/nagramxf-enhancements/releases/tag/v1.7.1)。
 
 ## 安装插件 {#install}
@@ -16,6 +17,6 @@
 
 ## 更新已有插件 {#update}
 
-导入新版文件并选择「更新」，即可沿用已有设置。如装有功能重叠的旧版独立插件，可以停用对应插件，避免控件重复。
+导入新版文件并选择「更新」，即可沿用已有设置。请停用功能重叠的独立插件，包括「Forum Topic Notifications」。已有话题通知偏好由 NagramXF 保存，可以沿用。
 
 了解本次改动可查看[更新记录](/zh-cn/changelog)，安装遇到问题可查看[常见问题](/zh-cn/faq)。
